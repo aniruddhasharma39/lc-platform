@@ -345,7 +345,7 @@ Return ONLY raw JSON in this exact structure:
   }
 
   if (!rawJson) {
-    throw new Error(`Failed to extract roster using Gemini Vision: ${lastError?.message || 'No candidate response'}`);
+    throw new Error(`Failed to extract roster data: ${lastError?.message || 'No candidate response'}`);
   }
 
   // Database Reconciliation Engine

@@ -1074,7 +1074,7 @@ router.post('/scan-chart', upload.single('image'), async (req: any, res, next) =
   } catch (error: any) {
     console.error('[RosterScan] Error processing chart:', error);
     return res.status(500).json({
-      error: error.message || 'Failed to process duty roster chart image with Gemini Vision.',
+      error: error.message || 'Failed to process duty roster chart image. Please ensure the chart photo is clear.',
     });
   }
 });
