@@ -37,11 +37,24 @@ class _RolesScreenState extends State<RolesScreen> {
       var resRoles = await http.get(Uri.parse('$baseUrl/roles'), headers: {'Authorization': 'Bearer $token'});
       var resMods = await http.get(Uri.parse('$baseUrl/modules'), headers: {'Authorization': 'Bearer $token'});
       
-      if (mounted) {
-        setState(() {
-          _roles = json.decode(resRoles.body);
-          _modules = json.decode(resMods.body);
-        });
+      if (resRoles.statusCode == 200 && resMods.statusCode == 200) {
+        final decodedRoles = json.decode(resRoles.body);
+        final decodedMods = json.decode(resMods.body);
+        if (decodedRoles is List && decodedMods is List && mounted) {
+          setState(() {
+            _roles = decodedRoles;
+            _modules = decodedMods;
+          });
+        } else if (mounted) {
+          AppFeedback.showError(context, 'Unexpected response format loading roles.');
+        }
+      } else if (mounted) {
+        String errMsg = 'Failed to load roles (${resRoles.statusCode}).';
+        try {
+          final errBody = json.decode(resRoles.body);
+          if (errBody is Map && errBody['error'] != null) errMsg = errBody['error'].toString();
+        } catch (_) {}
+        AppFeedback.showError(context, errMsg);
       }
     } catch (e) {
       if (mounted) {
@@ -86,6 +99,7 @@ class _RolesScreenState extends State<RolesScreen> {
       : [];
       
     bool isSaving = false;
+    final nameCtrl = TextEditingController(text: name);
 
     showDialog(
       context: context,
@@ -101,7 +115,7 @@ class _RolesScreenState extends State<RolesScreen> {
                   children: [
                     TextField(
                       decoration: const InputDecoration(labelText: 'Role Name'),
-                      controller: TextEditingController(text: name)..selection = TextSelection.collapsed(offset: name.length),
+                      controller: nameCtrl,
                       onChanged: (val) => name = val,
                     ),
                     const SizedBox(height: 16),

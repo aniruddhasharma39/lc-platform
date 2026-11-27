@@ -2284,6 +2284,12 @@ router.post('/:id/health-check', authenticate, requireAnyModule(['lc-gates', 'cl
     }
 
     const targetNamesStr = pingResults.map(p => p.thingName).join(', ');
+    const telePayload = await getGateTelemetryPayload(gate.id).catch(() => null);
+    // Bug 3.2 fix: never equate MQTT broker publish success with physical device online status
+    const isOnline = telePayload?.isDeviceOnline === true;
+    const currentStatus = telePayload?.currentOperationalState?.currentStatus || telePayload?.currentStatus || 'NO_TELEMETRY';
+    const verifiedAt = new Date().toISOString();
+
     res.json({
       success: anyMqttSuccess,
       message: anyMqttSuccess
@@ -2295,6 +2301,10 @@ router.post('/:id/health-check', authenticate, requireAnyModule(['lc-gates', 'cl
       mqttError: lastMqttError,
       targetsCount: pingResults.length,
       pingedTargets: pingResults,
+      isOnline,
+      deviceStatus: isOnline ? 'ONLINE' : 'OFFLINE',
+      currentStatus,
+      verifiedAt,
     });
   } catch (err) {
     next(err);

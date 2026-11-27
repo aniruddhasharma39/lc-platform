@@ -183,6 +183,7 @@ class _AuthWrapperState extends State<AuthWrapper> {
 
   Future<void> _clearAuthAndCaches(SharedPreferences prefs) async {
     await prefs.remove('token');
+    await prefs.remove('refreshToken');
     await prefs.remove('user');
     await clearUserSessionPrefs(prefs);
     for (final k in prefs.getKeys().toList()) {
@@ -202,6 +203,22 @@ class _AuthWrapperState extends State<AuthWrapper> {
     if (isAuthenticated && user != null) {
       return DashboardScreen(user: user!, onLogout: () async {
         final prefs = await SharedPreferences.getInstance();
+        final refreshToken = prefs.getString('refreshToken');
+        final token = prefs.getString('token');
+        if (token != null && token.isNotEmpty) {
+          try {
+            await http.post(
+              Uri.parse('$baseUrl/auth/logout'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+              body: json.encode({
+                if (refreshToken != null && refreshToken.isNotEmpty) 'refreshToken': refreshToken,
+              }),
+            ).timeout(const Duration(seconds: 4));
+          } catch (_) {}
+        }
         await _clearAuthAndCaches(prefs);
         if (!mounted) return;
         setState(() {

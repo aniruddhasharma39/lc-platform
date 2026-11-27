@@ -253,22 +253,6 @@ router.put('/request/:id/approve', requireModule('manage-users'), async (req: an
       });
     }
 
-    // Atomic lock to prevent simultaneous approvals/rejections (Section 8)
-    const locked = await prisma.registrationRequest.updateMany({
-      where: { id, status: 'PENDING' },
-      data: {
-        status: 'APPROVED',
-        approvedByUserId: req.user.id,
-        approvedAt: new Date()
-      }
-    });
-
-    if (locked.count === 0) {
-      return res.status(409).json({
-        error: 'This registration request has already been processed by another officer.'
-      });
-    }
-
     const formData = JSON.parse(request.data);
     let schema: any = null;
     try {
@@ -282,7 +266,7 @@ router.put('/request/:id/approve', requireModule('manage-users'), async (req: an
     const targetName = extracted.fullName || 'Unknown';
     const targetDept = extracted.department || 'Unknown';
 
-    // Verify uniqueness against existing users before attempting to approve
+    // Verify uniqueness against existing users BEFORE locking request as APPROVED (Bug 2.2 fix)
     if (extracted.email) {
       const dupEmail = await prisma.user.findFirst({
         where: { email: { equals: extracted.email.trim(), mode: 'insensitive' } }
@@ -406,6 +390,22 @@ router.put('/request/:id/approve', requireModule('manage-users'), async (req: an
     }
     if (Array.isArray(data.stationIds) && data.stationIds.length > 0) {
       mappedMetadata['stationIds'] = data.stationIds;
+    }
+
+    // Bug 2.2 fix: Atomic lock placed AFTER all 400 validations so a validation error never strands the request in APPROVED
+    const locked = await prisma.registrationRequest.updateMany({
+      where: { id, status: 'PENDING' },
+      data: {
+        status: 'APPROVED',
+        approvedByUserId: req.user.id,
+        approvedAt: new Date()
+      }
+    });
+
+    if (locked.count === 0) {
+      return res.status(409).json({
+        error: 'This registration request has already been processed by another officer.'
+      });
     }
 
     // Create the actual user with relation to role included
@@ -678,6 +678,12 @@ router.put('/:id/deactivate', requireModule('manage-users'), async (req: any, re
       return res.status(400).json({ error: 'Developer accounts cannot be deactivated' });
     }
 
+    // Bug 2.4 fix: enforce hierarchical & jurisdictional guard
+    const access = await verifyUserManagementAccess(req.user, id, prisma);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Access denied for this user.' });
+    }
+
     const user = await prisma.user.update({
       where: { id },
       data: {
@@ -705,6 +711,18 @@ router.put('/:id/deactivate', requireModule('manage-users'), async (req: any, re
 router.put('/:id/reactivate', requireModule('manage-users'), async (req: any, res, next) => {
   try {
     const id = parseInt(req.params.id, 10);
+
+    const targetUser = await prisma.user.findUnique({
+      where: { id },
+      include: { role: true },
+    });
+    if (!targetUser) return res.status(404).json({ error: 'User not found' });
+
+    // Bug 2.4 fix: enforce hierarchical & jurisdictional guard
+    const access = await verifyUserManagementAccess(req.user, id, prisma);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Access denied for this user.' });
+    }
 
     const user = await prisma.user.update({
       where: { id },
@@ -748,6 +766,12 @@ router.put('/:id/railway-mapping', requireModule('manage-users'), async (req: an
     const existing = await prisma.user.findUnique({ where: { id }, select: { id: true } });
     if (!existing) {
       return res.status(404).json({ error: 'User not found' });
+    }
+
+    // Bug 2.4 fix: enforce hierarchical & jurisdictional guard
+    const access = await verifyUserManagementAccess(req.user, id, prisma);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason || 'Access denied for this user.' });
     }
 
     const updated = await prisma.user.update({
@@ -855,9 +879,21 @@ router.post('/device-token', async (req: any, res, next) => {
       return res.status(400).json({ error: 'fcmToken string is required' });
     }
 
+    const cleanToken = fcmToken.trim();
+
+    // 1. Disassociate this device token from any previous accounts logged into on this phone
+    await prisma.user.updateMany({
+      where: {
+        fcmToken: cleanToken,
+        id: { not: req.user.id }
+      },
+      data: { fcmToken: null }
+    });
+
+    // 2. Assign token to the currently active user
     await prisma.user.update({
       where: { id: req.user.id },
-      data: { fcmToken: fcmToken.trim() }
+      data: { fcmToken: cleanToken }
     });
 
     res.json({ success: true, message: 'Device token registered successfully' });

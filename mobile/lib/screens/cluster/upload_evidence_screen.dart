@@ -358,7 +358,12 @@ class _UploadEvidenceScreenState extends State<UploadEvidenceScreen> with Widget
     if (_isLoading || _isCapturing) return;
     setState(() => _isCapturing = true);
     try {
-      final XFile? photo = await _picker.pickImage(source: source, imageQuality: 70);
+      final XFile? photo = await _picker.pickImage(
+        source: source,
+        imageQuality: 70,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
       if (photo != null) {
         final bytes = await photo.readAsBytes();
         if (!mounted) return;

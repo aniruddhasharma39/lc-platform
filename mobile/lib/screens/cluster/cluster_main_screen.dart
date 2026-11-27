@@ -1181,6 +1181,143 @@ class _ClusterMainScreenState extends State<ClusterMainScreen> {
     );
   }
 
+  void _showConnectionResultDialog({
+    required BuildContext context,
+    required String lcNumber,
+    required bool isOnline,
+    required String currentStatus,
+    required String verifiedTime,
+  }) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        contentPadding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isOnline ? Icons.check_circle_rounded : Icons.cancel_rounded,
+                  color: isOnline ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+                  size: 22,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  lcNumber,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0F172A)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Column(
+                children: [
+                  // 1. Device is Online / Offline
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Connection:', style: TextStyle(fontSize: 13, color: Color(0xFF64748B))),
+                      Row(
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isOnline ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            isOnline ? 'Device is Online' : 'Device is Offline',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: isOnline ? const Color(0xFF047857) : const Color(0xFFB91C1C),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (currentStatus.isNotEmpty) ...[
+                    const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                    // 2. Current Status: OPEN / CLOSED
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Current Status:', style: TextStyle(fontSize: 13, color: Color(0xFF64748B))),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFFEF2F2) : const Color(0xFFECFDF5),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0),
+                            ),
+                          ),
+                          child: Text(
+                            currentStatus.toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFDC2626) : const Color(0xFF059669),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (verifiedTime.isNotEmpty) ...[
+                    const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                    // 3. Verified at: Time
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Verified at:', style: TextStyle(fontSize: 13, color: Color(0xFF64748B))),
+                        Text(
+                          verifiedTime,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1E293B),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('OK', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // Direct Hardware Connection Check
   Future<void> _pingGateDevice(dynamic gate) async {
     final gateId = gate['id'] is int ? gate['id'] as int : int.tryParse(gate['id']?.toString() ?? '') ?? 0;
@@ -1200,28 +1337,50 @@ class _ClusterMainScreenState extends State<ClusterMainScreen> {
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         if (mounted) {
-          final isDelivered = data['mqttDelivered'] == true;
-          if (isDelivered) {
-            AppFeedback.showSuccess(
-              context,
-              'Health check ping sent to $lcNumber via AWS IoT MQTT.',
-            );
-          } else {
-            AppFeedback.showError(
-              context,
-              data['message']?.toString() ?? 'Could not reach AWS IoT Core broker for $lcNumber.',
-            );
-          }
+          final isOnline = data['isOnline'] == true;
+          final currentStatus = (data['currentStatus'] ?? (gate['status'] ?? '')).toString();
+          final dt = DateTime.tryParse(data['verifiedAt'] ?? '')?.toUtc().add(const Duration(hours: 5, minutes: 30)) ??
+              DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+          final hourStr = dt.hour.toString().padLeft(2, '0');
+          final minStr = dt.minute.toString().padLeft(2, '0');
+          final verifiedTime = '$hourStr:$minStr IST';
+
+          _showConnectionResultDialog(
+            context: context,
+            lcNumber: lcNumber,
+            isOnline: isOnline,
+            currentStatus: currentStatus,
+            verifiedTime: verifiedTime,
+          );
+
           _fetchGates();
         }
       } else {
         if (mounted) {
-          AppFeedback.showError(context, 'Connection check failed (HTTP ${res.statusCode})');
+          final dt = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+          final hourStr = dt.hour.toString().padLeft(2, '0');
+          final minStr = dt.minute.toString().padLeft(2, '0');
+          _showConnectionResultDialog(
+            context: context,
+            lcNumber: lcNumber,
+            isOnline: false,
+            currentStatus: (gate['status'] ?? '').toString(),
+            verifiedTime: '$hourStr:$minStr IST',
+          );
         }
       }
     } catch (e) {
       if (mounted) {
-        AppFeedback.showError(context, 'Connection error: $e');
+        final dt = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+        final hourStr = dt.hour.toString().padLeft(2, '0');
+        final minStr = dt.minute.toString().padLeft(2, '0');
+        _showConnectionResultDialog(
+          context: context,
+          lcNumber: lcNumber,
+          isOnline: false,
+          currentStatus: '',
+          verifiedTime: '$hourStr:$minStr IST',
+        );
       }
     } finally {
       if (mounted) setState(() => _pingingGateIds.remove(gateId));

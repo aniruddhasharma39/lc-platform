@@ -146,6 +146,195 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  void _showChangePasswordDialog() {
+    final currentCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    bool showCurrent = false;
+    bool showNew = false;
+    bool showConfirm = false;
+    bool isSaving = false;
+    String? inlineError;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              title: const Row(
+                children: [
+                  Icon(Icons.lock_reset, color: AppColors.primary),
+                  SizedBox(width: 8),
+                  Text('Change Password', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (inlineError != null) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEE2E2),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFCA5A5)),
+                        ),
+                        child: Text(
+                          inlineError!,
+                          style: const TextStyle(fontSize: 12, color: Color(0xFFB91C1C), fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                    TextField(
+                      controller: currentCtrl,
+                      obscureText: !showCurrent,
+                      decoration: InputDecoration(
+                        labelText: 'Current Password',
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: Icon(showCurrent ? Icons.visibility_off : Icons.visibility, size: 18),
+                          onPressed: () => setDialogState(() => showCurrent = !showCurrent),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: newCtrl,
+                      obscureText: !showNew,
+                      decoration: InputDecoration(
+                        labelText: 'New Password (min 6 chars)',
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: Icon(showNew ? Icons.visibility_off : Icons.visibility, size: 18),
+                          onPressed: () => setDialogState(() => showNew = !showNew),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: confirmCtrl,
+                      obscureText: !showConfirm,
+                      decoration: InputDecoration(
+                        labelText: 'Confirm New Password',
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: Icon(showConfirm ? Icons.visibility_off : Icons.visibility, size: 18),
+                          onPressed: () => setDialogState(() => showConfirm = !showConfirm),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          final cur = currentCtrl.text;
+                          final nextPwd = newCtrl.text.trim();
+                          final conf = confirmCtrl.text.trim();
+
+                          if (cur.isEmpty) {
+                            setDialogState(() => inlineError = 'Please enter your current password.');
+                            return;
+                          }
+                          if (nextPwd.length < 6) {
+                            setDialogState(() => inlineError = 'New password must be at least 6 characters.');
+                            return;
+                          }
+                          if (nextPwd != conf) {
+                            setDialogState(() => inlineError = 'New password and confirm password do not match.');
+                            return;
+                          }
+                          if (cur == nextPwd) {
+                            setDialogState(() => inlineError = 'New password must be different from current password.');
+                            return;
+                          }
+
+                          setDialogState(() {
+                            isSaving = true;
+                            inlineError = null;
+                          });
+
+                          try {
+                            final prefs = await SharedPreferences.getInstance();
+                            final token = prefs.getString('token') ?? '';
+                            final res = await http.post(
+                              Uri.parse('$baseUrl/auth/change-password'),
+                              headers: {
+                                'Authorization': 'Bearer $token',
+                                'Content-Type': 'application/json',
+                              },
+                              body: json.encode({
+                                'currentPassword': cur,
+                                'newPassword': nextPwd,
+                              }),
+                            );
+                            final data = json.decode(res.body);
+                            if (res.statusCode == 200) {
+                              if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                              if (mounted) {
+                                AppFeedback.showSuccess(
+                                  context,
+                                  (data is Map && data['message'] != null)
+                                      ? data['message'].toString()
+                                      : 'Password updated successfully.',
+                                );
+                              }
+                            } else {
+                              setDialogState(() {
+                                isSaving = false;
+                                inlineError = (data is Map && data['error'] != null)
+                                    ? data['error'].toString()
+                                    : 'Failed to update password (${res.statusCode}).';
+                              });
+                            }
+                          } catch (_) {
+                            setDialogState(() {
+                              isSaving = false;
+                              inlineError = 'Network error. Please check your connection.';
+                            });
+                          }
+                        },
+                  child: isSaving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Text('Update Password'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    ).whenComplete(() {
+      currentCtrl.dispose();
+      newCtrl.dispose();
+      confirmCtrl.dispose();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final fullName = _profile['fullName'] ?? 'User';
@@ -430,9 +619,55 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
               const SizedBox(height: 20),
-
-
-                            ],const SizedBox(height: 24),
+            ],
+              // Account Security / Change Password Card (Always visible)
+              Card(
+                elevation: 1,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.lock_reset, color: AppColors.primary, size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Account Security',
+                              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.primary),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Update your login password anytime',
+                              style: TextStyle(fontSize: 12, color: Colors.black54),
+                            ),
+                          ],
+                        ),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        onPressed: _showChangePasswordDialog,
+                        child: const Text('Change Password', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
             ],
           ),
         ),

@@ -40,7 +40,8 @@ class HomeCacheData {
   }
 
   static String _currentDateString() {
-    final now = DateTime.now();
+    // Bug 1.3 fix: use IST date so midnight 00:00–05:29 IST doesn't return yesterday
+    final now = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
     return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
   }
 }
@@ -49,6 +50,7 @@ enum HomeSyncStatus {
   success,       // 200 OK with fresh data
   notModified,   // 304 Not Modified (cached data confirmed valid)
   offline,       // Network failure, using cached data
+  unauthorized,  // 401 token expired/invalid
   error,         // Error without cached data
 }
 
@@ -77,7 +79,8 @@ class HomeCacheService {
   String _cacheKey(String userId) => 'home_dashboard_cache_${userId.trim()}';
 
   static String currentDateString() {
-    final now = DateTime.now();
+    // Bug 1.3 fix: use IST date so midnight 00:00–05:29 IST doesn't return yesterday
+    final now = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
     return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
   }
 
@@ -263,6 +266,14 @@ class HomeCacheService {
             cacheData: updated,
           );
         }
+      }
+
+      // Bug 2.5 fix: never mask 401 Unauthorized as offline cache
+      if (res.statusCode == 401) {
+        return HomeSyncResult(
+          status: HomeSyncStatus.unauthorized,
+          errorMessage: 'Session expired (401)',
+        );
       }
 
       // If server returned non-200/304 but we have cache, fall back to cache

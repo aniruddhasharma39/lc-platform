@@ -1317,7 +1317,7 @@ class _DeviceRegistryScreenState extends State<DeviceRegistryScreen> {
 const _monthsShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /// Formats an ISO timestamp into a clean local date-time string + short relative age.
-String formatDeviceTimestamp(dynamic raw) {
+String formatDeviceTimestamp(dynamic raw, {bool includeSeconds = false}) {
   if (raw == null) return 'Never connected';
   final str = raw.toString().trim();
   if (str.isEmpty) return 'Never connected';
@@ -1330,8 +1330,10 @@ String formatDeviceTimestamp(dynamic raw) {
   final month = _monthsShort[dt.month - 1];
   final hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
   final minute = dt.minute.toString().padLeft(2, '0');
+  final second = dt.second.toString().padLeft(2, '0');
   final amPm = dt.hour >= 12 ? 'PM' : 'AM';
-  final formatted = '${dt.day} $month ${dt.year}, $hour12:$minute $amPm';
+  final timePart = includeSeconds ? '$hour12:$minute:$second $amPm' : '$hour12:$minute $amPm';
+  final formatted = '${dt.day} $month ${dt.year}, $timePart';
 
   final diff = DateTime.now().difference(dt);
   if (diff.inSeconds < 60) return '$formatted (just now)';
@@ -1468,9 +1470,17 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
   Timer? _wsReconnectTimer;
   bool _wsConnected = false;
 
+  // Pagination & infinite scroll state
+  final ScrollController _scrollController = ScrollController();
+  static const int _pageSize = 30;
+  bool _isLoadingMore = false;
+  bool _hasMore = true;
+  int _totalForTab = 0;
+
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_onHistoryScroll);
     _loadTelemetry(silent: false);
     // Fallback silent poll every 3s guarantees live updates even if cellular drops WebSocket frames
     _autoRefreshTimer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -1481,9 +1491,19 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
 
   @override
   void dispose() {
+    _scrollController.removeListener(_onHistoryScroll);
+    _scrollController.dispose();
     _autoRefreshTimer?.cancel();
     _disconnectDeviceWs();
     super.dispose();
+  }
+
+  void _onHistoryScroll() {
+    if (!_scrollController.hasClients || _isLoading || _isLoadingMore || !_hasMore) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 180) {
+      _loadMoreTelemetry();
+    }
   }
 
   Future<void> _connectDeviceWs() async {
@@ -1566,7 +1586,7 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
       final deviceId = widget.device['id'];
 
       final res = await http.get(
-        Uri.parse('$baseUrl/devices/$deviceId/telemetry'),
+        Uri.parse('$baseUrl/devices/$deviceId/telemetry?tab=$_activeTab&limit=$_pageSize&offset=0'),
         headers: {'Authorization': 'Bearer $token'},
       );
 
@@ -1577,10 +1597,31 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
           final prevConn = (_telemetrySummary?['connectivityStatus'] ?? widget.device['connectivityStatus'])?.toString().toUpperCase();
           final nextSummary = Map<String, dynamic>.from(data);
           final nextPayloads = (data['payloads'] as List?) ?? [];
+          final pagination = data['pagination'] is Map ? data['pagination'] as Map : null;
+          final apiHasMore = pagination?['hasMore'] == true;
+          final apiTotal = (pagination?['total'] is int)
+              ? pagination!['total'] as int
+              : int.tryParse(pagination?['total']?.toString() ?? '') ?? nextPayloads.length;
 
           setState(() {
             _telemetrySummary = nextSummary;
-            _historicPayloads = nextPayloads;
+            _totalForTab = apiTotal;
+            if (!silent || _historicPayloads.length <= _pageSize) {
+              _historicPayloads = nextPayloads;
+              _hasMore = apiHasMore;
+            } else {
+              // Merge newest page at top without discarding older scrolled pages
+              final merged = <dynamic>[...nextPayloads];
+              final seen = nextPayloads.whereType<Map>().map((m) => mobileRecordUid(Map<String, dynamic>.from(m))).toSet();
+              for (final existing in _historicPayloads) {
+                if (existing is Map) {
+                  final uid = mobileRecordUid(Map<String, dynamic>.from(existing));
+                  if (seen.add(uid)) merged.add(existing);
+                }
+              }
+              _historicPayloads = merged;
+              _hasMore = _historicPayloads.length < apiTotal;
+            }
             if (_selectedRecordUid == null) {
               _selectedIdx = 0;
             }
@@ -1599,6 +1640,49 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
       if (mounted && _isLoading) {
         setState(() => _isLoading = false);
       }
+    }
+  }
+
+  Future<void> _loadMoreTelemetry() async {
+    if (_isLoadingMore || !_hasMore) return;
+    setState(() => _isLoadingMore = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('token') ?? '';
+      final deviceId = widget.device['id'];
+      final offset = _historicPayloads.length;
+
+      final res = await http.get(
+        Uri.parse('$baseUrl/devices/$deviceId/telemetry?tab=$_activeTab&limit=$_pageSize&offset=$offset'),
+        headers: {'Authorization': 'Bearer $token'},
+      );
+
+      if (res.statusCode == 200) {
+        final data = json.decode(res.body);
+        if (mounted && data is Map) {
+          final nextPayloads = (data['payloads'] as List?) ?? [];
+          final pagination = data['pagination'] is Map ? data['pagination'] as Map : null;
+          final apiHasMore = pagination?['hasMore'] == true;
+          final apiTotal = (pagination?['total'] is int)
+              ? pagination!['total'] as int
+              : int.tryParse(pagination?['total']?.toString() ?? '') ?? (_historicPayloads.length + nextPayloads.length);
+
+          setState(() {
+            final seen = _historicPayloads.whereType<Map>().map((m) => mobileRecordUid(Map<String, dynamic>.from(m))).toSet();
+            for (final item in nextPayloads) {
+              if (item is Map) {
+                final uid = mobileRecordUid(Map<String, dynamic>.from(item));
+                if (seen.add(uid)) _historicPayloads.add(item);
+              }
+            }
+            _totalForTab = apiTotal;
+            _hasMore = apiHasMore && nextPayloads.isNotEmpty;
+          });
+        }
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingMore = false);
     }
   }
 
@@ -1629,11 +1713,17 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
       padding: const EdgeInsets.only(right: 6),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () => setState(() {
-          _activeTab = tabKey;
-          _selectedIdx = 0;
-          _selectedRecordUid = null;
-        }),
+        onTap: () {
+          if (_activeTab == tabKey) return;
+          setState(() {
+            _activeTab = tabKey;
+            _selectedIdx = 0;
+            _selectedRecordUid = null;
+            _historicPayloads = [];
+            _hasMore = true;
+          });
+          _loadTelemetry(silent: false);
+        },
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
           decoration: BoxDecoration(
@@ -1861,6 +1951,7 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
               child: _isLoading
                   ? const Center(child: CircularProgressIndicator())
                   : SingleChildScrollView(
+                      controller: _scrollController,
                       padding: const EdgeInsets.fromLTRB(18, 14, 18, 28),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1885,10 +1976,10 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
                             scrollDirection: Axis.horizontal,
                             child: Row(
                               children: [
-                                _buildSheetTab('telemetry', 'Telemetry', teleList.length),
-                                _buildSheetTab('health', 'Health', healthList.length),
-                                _buildSheetTab('manifest', 'Manifest', manifestList.length),
-                                _buildSheetTab('all', 'All Records', allList.length),
+                                _buildSheetTab('telemetry', 'Telemetry', (_telemetrySummary?['counts']?['telemetry'] as int?) ?? teleList.length),
+                                _buildSheetTab('health', 'Health', (_telemetrySummary?['counts']?['healthCheck'] as int?) ?? healthList.length),
+                                _buildSheetTab('manifest', 'Manifest', (_telemetrySummary?['counts']?['manifest'] as int?) ?? manifestList.length),
+                                _buildSheetTab('all', 'All Records', (_telemetrySummary?['counts']?['all'] as int?) ?? allList.length),
                               ],
                             ),
                           ),
@@ -2019,11 +2110,11 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
                           if (activeList.length > 1) ...[
                             const SizedBox(height: 16),
                             Text(
-                              'HISTORY (${activeList.length} RECORDS)',
+                              'HISTORY (${activeList.length}${_totalForTab > activeList.length ? ' OF $_totalForTab' : ''} RECORDS)',
                               style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
                             ),
                             const SizedBox(height: 8),
-                            ...List.generate(activeList.length > 12 ? 12 : activeList.length, (i) {
+                            ...List.generate(activeList.length, (i) {
                               final item = activeList[i];
                               final selected = i == safeIdx;
                               final pktType = classifyMobilePacketType(item);
@@ -2072,7 +2163,7 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
                                       const SizedBox(width: 8),
                                       Expanded(
                                         child: Text(
-                                          formatDeviceTimestamp(item['receivedAt']),
+                                          formatDeviceTimestamp(item['receivedAt'], includeSeconds: true),
                                           style: const TextStyle(fontSize: 11.5, color: Color(0xFF0F172A)),
                                           overflow: TextOverflow.ellipsis,
                                         ),
@@ -2084,6 +2175,21 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
                                 ),
                               );
                             }),
+                            if (_isLoadingMore)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 12),
+                                child: Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+                              )
+                            else if (_hasMore)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Center(
+                                  child: TextButton(
+                                    onPressed: _loadMoreTelemetry,
+                                    child: const Text('Load more records', style: TextStyle(fontSize: 12)),
+                                  ),
+                                ),
+                              ),
                           ],
                         ],
                       ),

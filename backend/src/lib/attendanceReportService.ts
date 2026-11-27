@@ -6,6 +6,7 @@ export interface AttendanceReportFilter {
   endDate?: string; // YYYY-MM-DD
   stationId?: number;
   gateId?: number;
+  gateIds?: number[];
   userId?: number;
   designation?: string;
   search?: string;
@@ -178,7 +179,20 @@ export function buildHierarchyWhereClause(requestingUser: any, baseWhere: any = 
     return baseWhere;
   }
 
-  // 4. CPWI, ADEN, DEN, Sr.DEN, DRM, Developer, Admin: Unrestricted / Full Divisional Scope
+  // 4. Divisional Officers (Sr. DOM, DOM, ADOM, Sr. DEN, DEN, ADEN):
+  const userDivision = requestingUser.division;
+  if (userDivision && userDivision.toLowerCase() !== 'all divisions' && userDivision.toLowerCase() !== 'all') {
+    baseWhere.station = { division: { equals: userDivision, mode: 'insensitive' } };
+    return baseWhere;
+  }
+
+  // 5. Zonal Officers (GM, PCE):
+  const userZone = requestingUser.zone;
+  if (userZone && userZone.toLowerCase() !== 'all zones' && userZone.toLowerCase() !== 'all') {
+    baseWhere.station = { zone: { equals: userZone, mode: 'insensitive' } };
+    return baseWhere;
+  }
+
   return baseWhere;
 }
 
@@ -203,7 +217,11 @@ export async function getAttendanceReportData(
   buildHierarchyWhereClause(requestingUser, where);
 
   if (filter.stationId) where.stationId = filter.stationId;
-  if (filter.gateId) where.gateId = filter.gateId;
+  if (filter.gateIds && filter.gateIds.length > 0) {
+    where.gateId = { in: filter.gateIds };
+  } else if (filter.gateId) {
+    where.gateId = filter.gateId;
+  }
   if (filter.userId) where.userId = filter.userId;
 
   // Fetch all attendance punches in the window
@@ -220,6 +238,7 @@ export async function getAttendanceReportData(
           role: { select: { name: true } },
         },
       },
+      station: { select: { id: true, name: true, code: true, division: true, zone: true } },
       gate: {
         include: {
           station: { select: { id: true, name: true, code: true, division: true, zone: true } },
@@ -240,11 +259,36 @@ export async function getAttendanceReportData(
   });
 
   // Group punches by (gateId, userId, date, shiftName)
+  // Bug 1.2 fix: use rosterId-based pairing first so cross-midnight CHECK_OUTs pair with their CHECK_IN
   const sessionMap = new Map<string, { checkIn: any; checkOut: any }>();
+
+  // First pass: build a map of CHECK_INs by rosterId so CHECK_OUTs can find their pair
+  const checkInByRosterId = new Map<string, any>();
+  for (const punch of punches) {
+    if (punch.type === 'CHECK_IN' && punch.rosterId) {
+      const rKey = `${punch.gateId}_${punch.userId}_${punch.rosterId}`;
+      if (!checkInByRosterId.has(rKey) || punch.timestamp < checkInByRosterId.get(rKey).timestamp) {
+        checkInByRosterId.set(rKey, punch);
+      }
+    }
+  }
 
   for (const punch of punches) {
     const shiftKey = punch.shiftName || 'General';
-    const key = `${punch.gateId}_${punch.userId}_${punch.date}_${shiftKey}`;
+    let key: string;
+
+    if (punch.type === 'CHECK_OUT' && punch.rosterId) {
+      // Try to pair by rosterId first (handles cross-midnight night shifts)
+      const rKey = `${punch.gateId}_${punch.userId}_${punch.rosterId}`;
+      const pairedCheckIn = checkInByRosterId.get(rKey);
+      if (pairedCheckIn) {
+        key = `${pairedCheckIn.gateId}_${pairedCheckIn.userId}_${pairedCheckIn.date}_${pairedCheckIn.shiftName || 'General'}`;
+      } else {
+        key = `${punch.gateId}_${punch.userId}_${punch.date}_${shiftKey}`;
+      }
+    } else {
+      key = `${punch.gateId}_${punch.userId}_${punch.date}_${shiftKey}`;
+    }
 
     if (!sessionMap.has(key)) {
       sessionMap.set(key, { checkIn: null, checkOut: null });
@@ -275,8 +319,12 @@ export async function getAttendanceReportData(
     const primary = session.checkIn || session.checkOut;
     if (!primary) continue;
 
-    reportingGateIds.add(primary.gateId);
-    reportingUserIds.add(primary.userId);
+    if (primary.gateId) {
+      reportingGateIds.add(primary.gateId);
+    }
+    if (primary.userId) {
+      reportingUserIds.add(primary.userId);
+    }
 
     const checkIn = session.checkIn;
     const checkOut = session.checkOut;
@@ -323,20 +371,20 @@ export async function getAttendanceReportData(
       date: primary.date,
       dateFormatted: formatISTDateDisplay(primary.date),
       user: {
-        id: primary.user.id,
-        fullName: primary.user.fullName,
-        employeeId: primary.user.employeeId,
-        designation: primary.user.designation || (isRestkeeper ? 'Restkeeper' : 'Gateman'),
-        mobile: primary.user.mobile,
+        id: primary.user?.id || primary.userId || 0,
+        fullName: primary.user?.fullName || 'Staff Member',
+        employeeId: primary.user?.employeeId || 'N/A',
+        designation: primary.user?.designation || (isRestkeeper ? 'Restkeeper' : 'Gateman'),
+        mobile: primary.user?.mobile || '-',
         isRestkeeper,
       },
       gate: {
-        id: primary.gate.id,
-        lcNumber: primary.gate.lcNumber,
-        locationName: primary.gate.locationName,
-        stationName: primary.gate.station?.name || 'N/A',
-        division: primary.gate.station?.division || 'Central Railway',
-        zone: primary.gate.station?.zone || 'Central Railway',
+        id: primary.gate?.id || primary.gateId || 0,
+        lcNumber: primary.gate?.lcNumber || (primary.gateId ? `Gate #${primary.gateId}` : 'Station General'),
+        locationName: primary.gate?.locationName || primary.gate?.name || primary.station?.name || 'General Staff Attendance',
+        stationName: primary.gate?.station?.name || primary.station?.name || 'N/A',
+        division: primary.gate?.station?.division || primary.station?.division || 'Central Railway',
+        zone: primary.gate?.station?.zone || primary.station?.zone || 'Central Railway',
       },
       shift: {
         name: primary.shiftName,
@@ -350,17 +398,19 @@ export async function getAttendanceReportData(
         timeFormatted: checkInTimeStr,
         status: checkIn.status,
         minutesLate: checkIn.minutesLate || 0,
-        faceConfidence: checkIn.faceConfidence,
-        geofenceDistanceMeters: checkIn.geofenceDistanceMeters,
-        isGeofenceVerified: checkIn.isGeofenceVerified,
+        // Bug 1.1 fix: map actual Prisma schema fields to report fields
+        faceConfidence: (checkIn as any).similarityScore ?? null,
+        geofenceDistanceMeters: (checkIn as any).distanceMeters ?? null,
+        isGeofenceVerified: Boolean((checkIn as any).geofencePassed),
         selfieUrl: checkIn.selfieUrl,
       } : null,
       checkOut: checkOut ? {
         timestamp: checkOut.timestamp,
         timeFormatted: checkOutTimeStr,
         status: checkOut.status,
-        faceConfidence: checkOut.faceConfidence,
-        geofenceDistanceMeters: checkOut.geofenceDistanceMeters,
+        // Bug 1.1 fix: map actual Prisma schema fields to report fields
+        faceConfidence: (checkOut as any).similarityScore ?? null,
+        geofenceDistanceMeters: (checkOut as any).distanceMeters ?? null,
         selfieUrl: checkOut.selfieUrl,
       } : null,
       totalDurationMinutes: durationMins,
@@ -485,7 +535,11 @@ export async function getAttendanceExceptionReportData(
 
   buildHierarchyWhereClause(requestingUser, rosterWhere);
   if (filter.stationId) rosterWhere.stationId = filter.stationId;
-  if (filter.gateId) rosterWhere.gateId = filter.gateId;
+  if (filter.gateIds && filter.gateIds.length > 0) {
+    rosterWhere.gateId = { in: filter.gateIds };
+  } else if (filter.gateId) {
+    rosterWhere.gateId = filter.gateId;
+  }
 
   const scheduledRosters = await prisma.gateDutyRoster.findMany({
     where: rosterWhere,
@@ -508,9 +562,15 @@ export async function getAttendanceExceptionReportData(
   });
 
   for (const roster of scheduledRosters) {
-    // Check if an actual check-in punch occurred for this gate and user on this date
-    const key = `${roster.gateId}_${roster.gatemanUserId}_${roster.date}_${roster.shiftName}`;
-    const matchedSession = masterData.records.find(r => r.gate.id === roster.gateId && r.user.id === roster.gatemanUserId && r.date === roster.date);
+    // Bug 1.8 fix: skip rest/off days (W/R, N/R, -) in unstaffed check
+    const sc = (roster.shiftCode || '').trim().toUpperCase();
+    if (sc === 'W/R' || sc === 'N/R' || sc === '-') continue;
+
+    // Bug 1.8 fix: match by activeGatemanUserId (swap substitute) first, then original gatemanUserId
+    const expectedWorkerId = (roster as any).activeGatemanUserId || roster.gatemanUserId;
+    const matchedSession = masterData.records.find(
+      r => r.gate.id === roster.gateId && r.user?.id === expectedWorkerId && r.date === roster.date
+    );
 
     if (!matchedSession || !matchedSession.checkIn) {
       unstaffedGateCount++;
@@ -529,11 +589,11 @@ export async function getAttendanceExceptionReportData(
           mobile: roster.gateman.mobile,
         } : null,
         gate: {
-          id: roster.gate.id,
-          lcNumber: roster.gate.lcNumber,
-          locationName: roster.gate.locationName,
-          stationName: roster.gate.station?.name || 'N/A',
-          division: roster.gate.station?.division || 'Central Railway',
+          id: roster.gate?.id || roster.gateId || 0,
+          lcNumber: roster.gate?.lcNumber || (roster.gateId ? `Gate #${roster.gateId}` : 'N/A'),
+          locationName: roster.gate?.locationName || roster.gate?.name || 'LC Gate',
+          stationName: roster.gate?.station?.name || 'N/A',
+          division: roster.gate?.station?.division || 'Central Railway',
         },
         shift: {
           name: roster.shiftName,

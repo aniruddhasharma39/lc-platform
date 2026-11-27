@@ -577,7 +577,23 @@ export async function exportCompleteLogPdf(
 
   yPos += 42;
 
-  const sections = organizeCompleteLogData(data);
+  // Protect PDFKit memory from OOM crashes when event logs are very large (>500 records)
+  const MAX_PDF_EVENTS = 500;
+  const isTruncated = data.events.length > MAX_PDF_EVENTS;
+  const eventsToRender = isTruncated ? data.events.slice(0, MAX_PDF_EVENTS) : data.events;
+  const effectiveData: CompleteLogReportData = {
+    ...data,
+    events: eventsToRender
+  };
+
+  if (isTruncated) {
+    doc.rect(36, yPos, doc.page.width - 72, 20).fill('#FEF3C7');
+    doc.fillColor('#92400E').fontSize(7.5).font('Helvetica-Bold')
+      .text(`AUDIT NOTICE: Large dataset (${data.events.length} total operations). This official PDF contains the most recent ${MAX_PDF_EVENTS} operations. For the complete uncompressed archive, please export via Excel (.xlsx) or CSV.`, 44, yPos + 6);
+    yPos += 26;
+  }
+
+  const sections = organizeCompleteLogData(effectiveData);
   const pdfCols = activeColumns;
   const colWidth = (doc.page.width - 72) / pdfCols.length;
 
@@ -2484,6 +2500,7 @@ export async function exportAttendancePdf(
     size: 'A4',
     layout: 'landscape',
     margin: 36,
+    bufferPages: true,
     info: {
       Title: `LC Gate Attendance Report (${data.startDateStr} - ${data.endDateStr})`,
       Author: 'Indian Railways - Level Crossing Safety Platform',
@@ -2567,7 +2584,7 @@ export async function exportAttendancePdf(
   let isZebra = false;
   for (const rec of data.records) {
     if (yPos > doc.page.height - 50) {
-      doc.addPage();
+      doc.addPage({ layout: 'landscape', size: 'A4', margin: 36 });
       drawAttendanceBanner(doc, false);
       yPos = 36;
       drawTableHeader(yPos);
@@ -2607,12 +2624,56 @@ export async function exportAttendancePdf(
   const range = doc.bufferedPageRange();
   for (let i = range.start; i < range.start + range.count; i++) {
     doc.switchToPage(i);
+    doc.page.margins.bottom = 0;
     doc.fillColor('#64748B').fontSize(7.5).font('Helvetica')
       .text(`Page ${i + 1} of ${range.count} • Indian Railways Confidential Safety Document`,
-        36, doc.page.height - 24, { align: 'center', width: doc.page.width - 72 });
+        36, doc.page.height - 24, { align: 'center', width: doc.page.width - 72, lineBreak: false });
   }
 
   doc.end();
+}
+
+/**
+ * ─────────────────────────────────────────────────────────────
+ * EXPORT ATTENDANCE MASTER REPORT: CSV (.csv)
+ * ─────────────────────────────────────────────────────────────
+ */
+export function exportAttendanceCsv(
+  res: Response,
+  data: AttendanceReportResult,
+  options: { filenameBase: string }
+) {
+  const headers = [
+    'S.No.', 'Date', 'Staff Name', 'Employee ID', 'Designation',
+    'LC Gate', 'Station', 'Division', 'Scheduled Shift',
+    'Check-In Time', 'Check-Out Time', 'Duty Duration', 'Status'
+  ];
+  const lines: string[] = [headers.map(h => `"${h}"`).join(',')];
+
+  data.records.forEach((rec, idx) => {
+    const row = [
+      idx + 1,
+      rec.date,
+      rec.user.fullName,
+      rec.user.employeeId,
+      rec.user.designation,
+      rec.gate.lcNumber,
+      rec.gate.stationName,
+      rec.gate.division,
+      `${rec.shift.name} (${rec.shift.scheduledStart}-${rec.shift.scheduledEnd})`,
+      rec.checkIn ? rec.checkIn.timeFormatted : '-',
+      rec.checkOut ? rec.checkOut.timeFormatted : (rec.dutyStatus === 'ON_DUTY' ? 'Still On Duty' : '-'),
+      rec.totalDurationFormatted,
+      rec.dutyStatus,
+    ];
+    lines.push(row.map(val => `"${String(val ?? '').replace(/"/g, '""')}"`).join(','));
+  });
+
+  const csvBuffer = Buffer.from(lines.join('\r\n'), 'utf-8');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${options.filenameBase}.csv"`);
+  res.setHeader('Content-Length', csvBuffer.byteLength.toString());
+  return res.status(200).send(csvBuffer);
 }
 
 /**
@@ -2805,6 +2866,7 @@ export async function exportAttendanceExceptionPdf(
     size: 'A4',
     layout: 'landscape',
     margin: 36,
+    bufferPages: true,
     info: {
       Title: `LC Gate Attendance Exception Audit (${data.startDateStr} - ${data.endDateStr})`,
       Author: 'Indian Railways - Level Crossing Safety Platform',
@@ -2886,7 +2948,7 @@ export async function exportAttendanceExceptionPdf(
 
   for (const exc of data.exceptions) {
     if (yPos > doc.page.height - 50) {
-      doc.addPage();
+      doc.addPage({ layout: 'landscape', size: 'A4', margin: 36 });
       drawExceptionBanner(doc, false);
       yPos = 36;
       drawExcTableHeader(yPos);
@@ -2928,10 +2990,52 @@ export async function exportAttendanceExceptionPdf(
   const range = doc.bufferedPageRange();
   for (let i = range.start; i < range.start + range.count; i++) {
     doc.switchToPage(i);
+    doc.page.margins.bottom = 0;
     doc.fillColor('#64748B').fontSize(7.5).font('Helvetica')
       .text(`Page ${i + 1} of ${range.count} • Ministry of Railways Safety Audit Exception Log`,
-        36, doc.page.height - 24, { align: 'center', width: doc.page.width - 72 });
+        36, doc.page.height - 24, { align: 'center', width: doc.page.width - 72, lineBreak: false });
   }
 
   doc.end();
+}
+
+/**
+ * ─────────────────────────────────────────────────────────────
+ * EXPORT ATTENDANCE EXCEPTION REPORT: CSV (.csv)
+ * ─────────────────────────────────────────────────────────────
+ */
+export function exportAttendanceExceptionCsv(
+  res: Response,
+  data: AttendanceExceptionReportResult,
+  options: { filenameBase: string }
+) {
+  const headers = [
+    'S.No.', 'Date', 'Severity', 'Exception Category', 'Staff Name',
+    'Emp ID', 'LC Gate', 'Station', 'Shift Schedule', 'Delay / Deviation', 'Incident Description', 'Action Protocol'
+  ];
+  const lines: string[] = [headers.map(h => `"${h}"`).join(',')];
+
+  data.exceptions.forEach((exc, idx) => {
+    const row = [
+      idx + 1,
+      exc.date,
+      exc.severity,
+      exc.severityLabel,
+      exc.user?.fullName || 'Unassigned',
+      exc.user?.employeeId || '-',
+      exc.gate.lcNumber,
+      exc.gate.stationName,
+      `${exc.shift.name} (${exc.shift.scheduledStart}-${exc.shift.scheduledEnd})`,
+      exc.delayFormatted,
+      exc.description,
+      exc.correctiveAction,
+    ];
+    lines.push(row.map(val => `"${String(val ?? '').replace(/"/g, '""')}"`).join(','));
+  });
+
+  const csvBuffer = Buffer.from(lines.join('\r\n'), 'utf-8');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${options.filenameBase}.csv"`);
+  res.setHeader('Content-Length', csvBuffer.byteLength.toString());
+  return res.status(200).send(csvBuffer);
 }

@@ -24,6 +24,8 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
 
   // Station Matrix Data
   List<dynamic> _gateMatrix = [];
+  List<dynamic> _stations = [];
+  int? _selectedStationId;
   String _todayDate = '';
   int _gateCount = 0;
 
@@ -75,8 +77,9 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
 
   Future<void> _fetchStationMatrix() async {
     try {
+      final query = _selectedStationId != null ? '?stationId=$_selectedStationId' : '';
       final res = await http.get(
-        Uri.parse('$baseUrl/attendance/station-matrix'),
+        Uri.parse('$baseUrl/attendance/station-matrix$query'),
         headers: {'Authorization': 'Bearer ${widget.token}'},
       );
 
@@ -85,6 +88,12 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
         if (mounted) {
           setState(() {
             _gateMatrix = List.from(data['matrix'] ?? []);
+            if (data['stations'] is List) {
+              _stations = List.from(data['stations']);
+            }
+            if (data['stationId'] is int) {
+              _selectedStationId = data['stationId'] as int;
+            }
             _todayDate = data['today'] ?? '';
             _gateCount = data['gateCount'] ?? _gateMatrix.length;
           });
@@ -285,15 +294,58 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
     );
   }
 
+  Widget _buildStationSelector() {
+    if (_stations.length <= 1) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: DropdownButtonFormField<int>(
+        value: _stations.any((s) => s['id'] == _selectedStationId) ? _selectedStationId : null,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: 'Select Station',
+          isDense: true,
+          filled: true,
+          fillColor: Colors.white,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+        items: _stations.map((s) {
+          final id = s['id'] as int;
+          final name = s['name']?.toString() ?? 'Station';
+          final code = s['code']?.toString() ?? '';
+          return DropdownMenuItem<int>(
+            value: id,
+            child: Text('$name ($code)', style: const TextStyle(fontSize: 13)),
+          );
+        }).toList(),
+        onChanged: (val) {
+          if (val != null && val != _selectedStationId) {
+            setState(() => _selectedStationId = val);
+            _fetchStationMatrix();
+          }
+        },
+      ),
+    );
+  }
+
   Widget _buildMatrixTab() {
     if (_gateMatrix.isEmpty) {
-      return Center(
+      return Padding(
+        padding: const EdgeInsets.all(16),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.meeting_room_outlined, size: 54, color: Colors.grey.shade400),
-            const SizedBox(height: 12),
-            const Text('No LC Gates configured under this station', style: TextStyle(color: Colors.black54, fontSize: 14)),
+            _buildStationSelector(),
+            Expanded(
+              child: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.meeting_room_outlined, size: 54, color: Colors.grey.shade400),
+                    const SizedBox(height: 12),
+                    const Text('No LC Gates configured under this station', style: TextStyle(color: Colors.black54, fontSize: 14)),
+                  ],
+                ),
+              ),
+            ),
           ],
         ),
       );
@@ -323,6 +375,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          _buildStationSelector(),
           // KPI Counter Strip
           Row(
             children: [
@@ -508,7 +561,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
                 const Icon(Icons.verified_user_rounded, size: 14, color: Color(0xFF16A34A)),
                 const SizedBox(width: 5),
                 Text(
-                  'Rekognition Match: $score%',
+                  'Biometric Match: $score%',
                   style: const TextStyle(fontSize: 11.5, color: Color(0xFF15803D), fontWeight: FontWeight.w600),
                 ),
               ],

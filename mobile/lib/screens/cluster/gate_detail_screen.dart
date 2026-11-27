@@ -41,6 +41,146 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
     gate = widget.gate;
   }
 
+  void _showConnectionResultDialog({
+    required BuildContext context,
+    required String targetDesc,
+    required bool isOnline,
+    required String currentStatus,
+    required String verifiedTime,
+  }) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        contentPadding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isOnline ? Icons.check_circle_rounded : Icons.cancel_rounded,
+                  color: isOnline ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+                  size: 22,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    targetDesc,
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0F172A)),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Column(
+                children: [
+                  // 1. Device is Online / Offline
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Connection:', style: TextStyle(fontSize: 13, color: Color(0xFF64748B))),
+                      Row(
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isOnline ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            isOnline ? 'Device is Online' : 'Device is Offline',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: isOnline ? const Color(0xFF047857) : const Color(0xFFB91C1C),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (currentStatus.isNotEmpty) ...[
+                    const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                    // 2. Current Status: OPEN / CLOSED
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Current Status:', style: TextStyle(fontSize: 13, color: Color(0xFF64748B))),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFFEF2F2) : const Color(0xFFECFDF5),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0),
+                            ),
+                          ),
+                          child: Text(
+                            currentStatus.toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFDC2626) : const Color(0xFF059669),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (verifiedTime.isNotEmpty) ...[
+                    const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                    // 3. Verified at: Time
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Verified at:', style: TextStyle(fontSize: 13, color: Color(0xFF64748B))),
+                        Text(
+                          verifiedTime,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1E293B),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('OK', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _pingGateDevice({int? masterId, String? thingName, String? unitLabel}) async {
     final gateId = gate['id'];
     if (gateId == null) return;
@@ -68,28 +208,50 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         if (mounted) {
-          final isDelivered = data['mqttDelivered'] == true;
-          if (isDelivered) {
-            AppFeedback.showSuccess(
-              context,
-              'Health check ping sent to $targetDesc via AWS IoT MQTT.',
-            );
-          } else {
-            AppFeedback.showError(
-              context,
-              data['message']?.toString() ?? 'Could not reach AWS IoT Core broker for $targetDesc.',
-            );
-          }
+          final isOnline = data['isOnline'] == true;
+          final currentStatus = (data['currentStatus'] ?? (gate['status'] ?? '')).toString();
+          final dt = DateTime.tryParse(data['verifiedAt'] ?? '')?.toUtc().add(const Duration(hours: 5, minutes: 30)) ??
+              DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+          final hourStr = dt.hour.toString().padLeft(2, '0');
+          final minStr = dt.minute.toString().padLeft(2, '0');
+          final verifiedTime = '$hourStr:$minStr IST';
+
+          _showConnectionResultDialog(
+            context: context,
+            targetDesc: targetDesc,
+            isOnline: isOnline,
+            currentStatus: currentStatus,
+            verifiedTime: verifiedTime,
+          );
+
           _refresh();
         }
       } else {
         if (mounted) {
-          AppFeedback.showError(context, 'Connection check failed (HTTP ${res.statusCode})');
+          final dt = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+          final hourStr = dt.hour.toString().padLeft(2, '0');
+          final minStr = dt.minute.toString().padLeft(2, '0');
+          _showConnectionResultDialog(
+            context: context,
+            targetDesc: targetDesc,
+            isOnline: false,
+            currentStatus: (gate['status'] ?? '').toString(),
+            verifiedTime: '$hourStr:$minStr IST',
+          );
         }
       }
     } catch (e) {
       if (mounted) {
-        AppFeedback.showError(context, 'Connection error: $e');
+        final dt = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+        final hourStr = dt.hour.toString().padLeft(2, '0');
+        final minStr = dt.minute.toString().padLeft(2, '0');
+        _showConnectionResultDialog(
+          context: context,
+          targetDesc: targetDesc,
+          isOnline: false,
+          currentStatus: '',
+          verifiedTime: '$hourStr:$minStr IST',
+        );
       }
     } finally {
       if (mounted && masterId != null) {
@@ -267,6 +429,7 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
     }
 
     bool isSubmitting = false;
+    bool isFetchingGps = false;
 
     await showDialog(
       context: context,
@@ -377,25 +540,106 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: latCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Latitude', isDense: true, border: OutlineInputBorder()),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'GPS Coordinates',
+                              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF0F172A)),
+                            ),
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              ),
+                              onPressed: isFetchingGps
+                                  ? null
+                                  : () async {
+                                      setModalState(() => isFetchingGps = true);
+                                      try {
+                                        bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+                                        if (!serviceEnabled) throw Exception('Location services are disabled.');
+
+                                        LocationPermission permission = await Geolocator.checkPermission();
+                                        if (permission == LocationPermission.denied) {
+                                          permission = await Geolocator.requestPermission();
+                                          if (permission == LocationPermission.denied) {
+                                            throw Exception('Location permissions are denied');
+                                          }
+                                        }
+                                        if (permission == LocationPermission.deniedForever) {
+                                          throw Exception('Location permissions are permanently denied.');
+                                        }
+
+                                        Position position = await Geolocator.getCurrentPosition(
+                                          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+                                        );
+                                        latCtrl.text = position.latitude.toString();
+                                        lngCtrl.text = position.longitude.toString();
+                                        if (this.context.mounted) {
+                                          AppFeedback.showSuccess(
+                                            this.context,
+                                            'GPS coordinates acquired: ${position.latitude.toStringAsFixed(5)}, ${position.longitude.toStringAsFixed(5)}',
+                                          );
+                                        }
+                                      } catch (e) {
+                                        if (this.context.mounted) {
+                                          AppFeedback.showError(
+                                            this.context,
+                                            e.toString().replaceAll('Exception: ', ''),
+                                          );
+                                        }
+                                      } finally {
+                                        setModalState(() => isFetchingGps = false);
+                                      }
+                                    },
+                              icon: isFetchingGps
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.my_location, size: 16),
+                              label: Text(
+                                isFetchingGps ? 'Acquiring...' : 'Auto-fill GPS',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: lngCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Longitude', isDense: true, border: OutlineInputBorder()),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: latCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: const InputDecoration(labelText: 'Latitude', isDense: true, border: OutlineInputBorder()),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: lngCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: const InputDecoration(labelText: 'Longitude', isDense: true, border: OutlineInputBorder()),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -425,16 +669,19 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                     orElse: () => null,
                   );
 
+                  final latVal = double.tryParse(latCtrl.text.trim());
+                  final lngVal = double.tryParse(lngCtrl.text.trim());
                   final body = <String, dynamic>{
                     'lcNumber': lcNum,
                     'name': nameCtrl.text.trim().isEmpty ? lcNum : nameCtrl.text.trim(),
                     'locationName': locCtrl.text.trim().isEmpty ? lcNum : locCtrl.text.trim(),
                     'zone': selectedZone,
                     'division': selectedDivision,
+                    if (selectedStationCode == null) 'stationId': null,
                     'stationCode': selectedStationCode,
                     'stationName': stObj?.name,
-                    'latitude': double.tryParse(latCtrl.text.trim()) ?? 0.0,
-                    'longitude': double.tryParse(lngCtrl.text.trim()) ?? 0.0,
+                    'latitude': latVal,
+                    'longitude': lngVal,
                   };
 
                   final res = await http.put(
@@ -710,6 +957,152 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _showEditMasterDialog(Map master) async {
+    final serialCtrl = TextEditingController(text: (master['serialNumber'] ?? '').toString());
+    String selectedPowerSource = master['powerSource'] == 'DIRECT' ? 'DIRECT' : 'SOLAR';
+    bool isSaving = false;
+
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (context, setModalState) => PopScope(
+          canPop: !isSaving,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: const [
+                Icon(Icons.tune, color: AppColors.primary),
+                SizedBox(width: 8),
+                Text('Edit Master Unit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: SizedBox(
+                width: 380,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: serialCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Master Serial / Identifier *',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    DropdownButtonFormField<String>(
+                      value: selectedPowerSource,
+                      decoration: const InputDecoration(
+                        labelText: 'Power Source *',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'SOLAR',
+                          child: Row(
+                            children: [
+                              Icon(Icons.wb_sunny_outlined, size: 16, color: Colors.amber),
+                              SizedBox(width: 8),
+                              Text('Solar Power', style: TextStyle(fontSize: 13)),
+                            ],
+                          ),
+                        ),
+                        DropdownMenuItem(
+                          value: 'DIRECT',
+                          child: Row(
+                            children: [
+                              Icon(Icons.bolt, size: 16, color: Colors.blue),
+                              SizedBox(width: 8),
+                              Text('Direct Current Supply (AC)', style: TextStyle(fontSize: 13)),
+                            ],
+                          ),
+                        ),
+                      ],
+                      onChanged: isSaving
+                          ? null
+                          : (val) {
+                              if (val != null) {
+                                setModalState(() => selectedPowerSource = val);
+                              }
+                            },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.75),
+                  disabledForegroundColor: Colors.white,
+                ),
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        final sNum = serialCtrl.text.trim();
+                        if (sNum.isEmpty) {
+                          AppFeedback.showWarning(this.context, 'Master Serial Identifier is required.');
+                          return;
+                        }
+                        setModalState(() => isSaving = true);
+                        try {
+                          final res = await http.put(
+                            Uri.parse('$baseUrl/lcgate/masters/${master['id']}'),
+                            headers: {
+                              'Content-Type': 'application/json',
+                              'Authorization': 'Bearer ${widget.token}',
+                            },
+                            body: json.encode({
+                              'serialNumber': sNum,
+                              'powerSource': selectedPowerSource,
+                            }),
+                          );
+
+                          if (res.statusCode == 200) {
+                            await _refresh();
+                            await _markCacheStale();
+                            if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                            if (mounted) {
+                              AppFeedback.showSuccess(this.context, 'Master Unit updated successfully.');
+                            }
+                          } else {
+                            String err = 'Failed to update Master Unit';
+                            try {
+                              final b = json.decode(res.body);
+                              if (b['error'] != null) err = b['error'];
+                            } catch (_) {}
+                            if (mounted) AppFeedback.showError(this.context, err);
+                            if (dialogCtx.mounted) setModalState(() => isSaving = false);
+                          }
+                        } catch (e) {
+                          if (mounted) AppFeedback.showError(this.context, 'Network error updating Master: $e');
+                          if (dialogCtx.mounted) setModalState(() => isSaving = false);
+                        }
+                      },
+                child: ActionButtonContent(
+                  isLoading: isSaving,
+                  loadingLabel: 'Updating...',
+                  idleLabel: 'Save Changes',
+                  textStyle: const TextStyle(color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    serialCtrl.dispose();
   }
 
   Future<void> _deleteMaster(Map master) async {
@@ -1775,11 +2168,22 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                                     ],
                                   ),
                                 ),
-                                IconButton(
-                                  visualDensity: VisualDensity.compact,
-                                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                                  tooltip: 'Delete Master Unit',
-                                  onPressed: () => _deleteMaster(master),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.tune, color: AppColors.primary, size: 20),
+                                      tooltip: 'Edit Master Unit',
+                                      onPressed: () => _showEditMasterDialog(master),
+                                    ),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                      tooltip: 'Delete Master Unit',
+                                      onPressed: () => _deleteMaster(master),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),

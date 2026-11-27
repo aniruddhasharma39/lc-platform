@@ -51,8 +51,10 @@ import {
   exportDeviceMappingCsv,
   exportAttendanceExcel,
   exportAttendancePdf,
+  exportAttendanceCsv,
   exportAttendanceExceptionExcel,
   exportAttendanceExceptionPdf,
+  exportAttendanceExceptionCsv,
   DeviceMappingReportData,
   DeviceMappingReportRow
 } from '../lib/reportExporter';
@@ -365,12 +367,19 @@ async function fetchFilteredOperationalEvents(req: AuthRequest, dbClient: any = 
     whereClause.status = statusFilter;
   }
 
-  // Auto-sync historical telemetry transitions if no operational events exist yet for target gates
+  // Bug 3.2 fix: scope historical telemetry backfill to targetGateIds only (and skip if no telemetry rows exist)
   const existingCount = await prisma.lCGateEvent.count({
     where: { gateId: { in: targetGateIds } }
   });
-  if (existingCount === 0) {
-    await syncHistoricalTelemetryEvents();
+  if (existingCount === 0 && targetGateIds.length > 0) {
+    const telemetryCount = await prisma.deviceTelemetry.count({
+      where: { deviceRegistry: { gateId: { in: targetGateIds } } },
+    });
+    if (telemetryCount > 0) {
+      for (const gId of targetGateIds) {
+        await syncHistoricalTelemetryEvents(gId);
+      }
+    }
   }
 
   // Fetch raw events with Gate and Scope Group associations
@@ -519,8 +528,10 @@ const handleGetRecords = async (req: AuthRequest, res: Response, next: any) => {
     const searchQuery = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const sortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'openedAt';
     const sortOrder = req.query.sortOrder === 'asc' ? 'asc' : 'desc';
+    const masterIdParam = typeof req.query.masterId === 'string' ? req.query.masterId.trim() : '';
+    const limitKey = typeof req.query.limit === 'string' ? req.query.limit.trim() : '300';
 
-    // 1. Construct canonical query string
+    // 1. Construct canonical query string (Bug 3.1 fix: include masterId and limit)
     const canonicalParams = [
       `scopeGroupIds=${targetScopeGroupIds.slice().sort((a, b) => a - b).join(',')}`,
       `gateIds=${targetGateIds.slice().sort((a, b) => a - b).join(',')}`,
@@ -531,6 +542,8 @@ const handleGetRecords = async (req: AuthRequest, res: Response, next: any) => {
       `search=${searchQuery}`,
       `sortBy=${sortBy}`,
       `sortOrder=${sortOrder}`,
+      `masterId=${masterIdParam}`,
+      `limit=${limitKey}`,
     ].join('|');
 
     // 2. Generate ETag via atomic AppSetting key lookups (Zero LCGateEvent row scans)
@@ -546,52 +559,42 @@ const handleGetRecords = async (req: AuthRequest, res: Response, next: any) => {
       return res.status(304).set('ETag', etag).end();
     }
 
-    // 4. Cache Miss: Fetch records and compute metrics within atomic RepeatableRead snapshot
-    const snapshot = await prisma.$transaction(async (tx) => {
-      const data = await fetchFilteredOperationalEvents(req, tx);
+    // 4. Cache Miss: Fetch records and compute metrics directly without blocking transaction lock
+    const data = await fetchFilteredOperationalEvents(req, prisma);
 
-      const latestEvent = await tx.lCGateEvent.findFirst({
-        where: { gateId: { in: data.targetGateIds } },
-        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-        select: { updatedAt: true, id: true },
-      });
-
-      const latestTombstone = await tx.lCGateEventTombstone.findFirst({
-        where: { gateId: { in: data.targetGateIds } },
-        orderBy: { id: 'desc' },
-        select: { id: true },
-      });
-
-      // Compute snapshot ETag using the exact point-in-time state of AppSetting
-      const snapshotETag = await generateReportETag(
-        req.user?.id || 0,
-        data.targetGateIds,
-        access.accessibleScopeIds,
-        canonicalParams,
-        tx
-      );
-
-      // Fetch point-in-time gate revisions map for serialized change-log sync
-      const gateRevisions = await getLatestGateRevisions(data.targetGateIds, tx);
-
-      // Check whether target gates have unclosed events within the requested IST date window
-      const unclosedCount = await tx.lCGateEvent.count({
-        where: {
-          gateId: { in: data.targetGateIds },
-          openedAt: { gte: sUtc, lte: eUtc },
-          status: 'OPEN',
-        },
-      });
-      const hasUnclosedEvents = unclosedCount > 0;
-
-      return { data, latestEvent, latestTombstone, snapshotETag, gateRevisions, hasUnclosedEvents };
-    }, {
-      isolationLevel: 'RepeatableRead',
-      timeout: 15000,
-      maxWait: 10000,
+    const latestEvent = await prisma.lCGateEvent.findFirst({
+      where: { gateId: { in: data.targetGateIds } },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+      select: { updatedAt: true, id: true },
     });
 
-    const { data, latestEvent, latestTombstone, snapshotETag, gateRevisions, hasUnclosedEvents } = snapshot;
+    const latestTombstone = await prisma.lCGateEventTombstone.findFirst({
+      where: { gateId: { in: data.targetGateIds } },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    });
+
+    // Compute snapshot ETag using AppSetting
+    const snapshotETag = await generateReportETag(
+      req.user?.id || 0,
+      data.targetGateIds,
+      access.accessibleScopeIds,
+      canonicalParams,
+      prisma
+    );
+
+    // Fetch gate revisions map for serialized change-log sync
+    const gateRevisions = await getLatestGateRevisions(data.targetGateIds, prisma);
+
+    // Check whether target gates have unclosed events within the requested IST date window
+    const unclosedCount = await prisma.lCGateEvent.count({
+      where: {
+        gateId: { in: data.targetGateIds },
+        openedAt: { gte: sUtc, lte: eUtc },
+        status: 'OPEN',
+      },
+    });
+    const hasUnclosedEvents = unclosedCount > 0;
 
     const cursor = {
       eventCursorTime: latestEvent ? latestEvent.updatedAt.toISOString() : new Date(0).toISOString(),
@@ -601,6 +604,11 @@ const handleGetRecords = async (req: AuthRequest, res: Response, next: any) => {
       hasUnclosedEvents,
       serverTime: new Date().toISOString(),
     };
+
+    // Slice records for mobile UI efficiency (default 300 records) while computing full metrics over all events
+    const limitParam = req.query.limit as string | undefined;
+    const recordsLimit = limitParam === 'all' ? data.events.length : (limitParam ? parseInt(limitParam, 10) : 300);
+    const slicedEvents = data.events.slice(0, recordsLimit);
 
     res.set('ETag', snapshotETag).json({
       dateRange: {
@@ -615,7 +623,9 @@ const handleGetRecords = async (req: AuthRequest, res: Response, next: any) => {
       },
       cursor,
       metrics: data.metrics,
-      records: data.events.map(ev => serializeOperationalRecord(ev))
+      totalRecordsCount: data.events.length,
+      returnedRecordsCount: slicedEvents.length,
+      records: slicedEvents.map(ev => serializeOperationalRecord(ev))
     });
   } catch (error) {
     next(error);
@@ -1133,6 +1143,25 @@ router.get('/duration', async (req: AuthRequest, res: Response, next: any) => {
     next(error);
   }
 });
+router.get('/cycle', async (req: AuthRequest, res: Response, next: any) => {
+  try {
+    const access = await resolveUserAccess(req);
+    const gateIdsParam = (req.query.gateIds || req.query.gateId) as string | undefined;
+    const { targetGateIds } = await resolveFilteredGateIds(access, undefined, gateIdsParam);
+
+    const { startDateStr, endDateStr } = resolveQueryDateRange(req.query);
+
+    const data = await getDurationReportAnalytics({
+      targetGateIds,
+      startDateStr,
+      endDateStr
+    });
+
+    res.json(data);
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * GET /api/v1/reports/holistic
@@ -1285,11 +1314,34 @@ router.get('/device-mapping', async (req: AuthRequest, res: Response, next: any)
  */
 router.get('/attendance', async (req: AuthRequest, res: Response, next: any) => {
   try {
-    const { startDate, endDate, gateId, userId, shiftCode, status } = req.query;
+    const access = await resolveUserAccess(req);
+    const gateIdsParam = (req.query.gateIds || req.query.gateId) as string | undefined;
+    const { targetGateIds } = await resolveFilteredGateIds(access, undefined, gateIdsParam);
+
+    if (!access.isDeveloper && access.accessibleGateIds.length === 0) {
+      return res.json({
+        startDateStr: (req.query.startDate as string) || getISTDateString(new Date()),
+        endDateStr: (req.query.endDate as string) || getISTDateString(new Date()),
+        metrics: {
+          totalSessions: 0,
+          completedSessions: 0,
+          currentlyOnDuty: 0,
+          lateSessions: 0,
+          onTimePercentage: 100,
+          totalDutyHoursFormatted: '0h 0m',
+          reportingGatesCount: 0,
+          reportingStaffCount: 0,
+        },
+        records: [],
+      });
+    }
+
+    const { startDate, endDate, userId, shiftCode, status } = req.query;
     const filter = {
       startDate: startDate as string | undefined,
       endDate: endDate as string | undefined,
-      gateId: gateId ? parseInt(gateId as string, 10) : undefined,
+      gateId: targetGateIds.length === 1 ? targetGateIds[0] : undefined,
+      gateIds: targetGateIds.length > 0 ? targetGateIds : undefined,
       userId: userId ? parseInt(userId as string, 10) : undefined,
       shiftCode: shiftCode as string | undefined,
       status: status as string | undefined,
@@ -1307,11 +1359,34 @@ router.get('/attendance', async (req: AuthRequest, res: Response, next: any) => 
  */
 router.get('/attendance-exceptions', async (req: AuthRequest, res: Response, next: any) => {
   try {
-    const { startDate, endDate, gateId, severity, type } = req.query;
+    const access = await resolveUserAccess(req);
+    const gateIdsParam = (req.query.gateIds || req.query.gateId) as string | undefined;
+    const { targetGateIds } = await resolveFilteredGateIds(access, undefined, gateIdsParam);
+
+    if (!access.isDeveloper && access.accessibleGateIds.length === 0) {
+      return res.json({
+        startDateStr: (req.query.startDate as string) || getISTDateString(new Date()),
+        endDateStr: (req.query.endDate as string) || getISTDateString(new Date()),
+        metrics: {
+          totalExceptions: 0,
+          lateArrivalsCount: 0,
+          unstaffedGateCount: 0,
+          earlyDeparturesCount: 0,
+          geofenceBreachCount: 0,
+          totalDelayMinutes: 0,
+          totalDelayHoursFormatted: '0m',
+          safetyComplianceScore: 100,
+        },
+        exceptions: [],
+      });
+    }
+
+    const { startDate, endDate, severity, type } = req.query;
     const filter = {
       startDate: startDate as string | undefined,
       endDate: endDate as string | undefined,
-      gateId: gateId ? parseInt(gateId as string, 10) : undefined,
+      gateId: targetGateIds.length === 1 ? targetGateIds[0] : undefined,
+      gateIds: targetGateIds.length > 0 ? targetGateIds : undefined,
       severity: severity as string | undefined,
       type: type as string | undefined,
     };
@@ -1331,11 +1406,16 @@ router.get('/export', async (req: AuthRequest, res: Response, next: any) => {
 
     // ── REPORT TYPE: ATTENDANCE MUSTER REPORT ──
     if (reportType === 'attendance') {
-      const { startDate, endDate, gateId, userId, shiftCode, status } = req.query;
+      const access = await resolveUserAccess(req);
+      const gateIdsParam = (req.query.gateIds || req.query.gateId) as string | undefined;
+      const { targetGateIds } = await resolveFilteredGateIds(access, undefined, gateIdsParam);
+
+      const { startDate, endDate, userId, shiftCode, status } = req.query;
       const filter = {
         startDate: startDate as string | undefined,
         endDate: endDate as string | undefined,
-        gateId: gateId ? parseInt(gateId as string, 10) : undefined,
+        gateId: targetGateIds.length === 1 ? targetGateIds[0] : undefined,
+        gateIds: targetGateIds.length > 0 ? targetGateIds : undefined,
         userId: userId ? parseInt(userId as string, 10) : undefined,
         shiftCode: shiftCode as string | undefined,
         status: status as string | undefined,
@@ -1347,6 +1427,8 @@ router.get('/export', async (req: AuthRequest, res: Response, next: any) => {
         return await exportAttendanceExcel(res, data, { filenameBase });
       } else if (format === 'pdf') {
         return await exportAttendancePdf(res, data, { filenameBase });
+      } else if (format === 'csv') {
+        return exportAttendanceCsv(res, data, { filenameBase });
       } else {
         return await exportAttendanceExcel(res, data, { filenameBase });
       }
@@ -1354,11 +1436,16 @@ router.get('/export', async (req: AuthRequest, res: Response, next: any) => {
 
     // ── REPORT TYPE: ATTENDANCE EXCEPTION AUDIT REPORT ──
     if (reportType === 'attendance_exception' || reportType === 'attendance_exceptions' || reportType === 'exception') {
-      const { startDate, endDate, gateId, severity, type } = req.query;
+      const access = await resolveUserAccess(req);
+      const gateIdsParam = (req.query.gateIds || req.query.gateId) as string | undefined;
+      const { targetGateIds } = await resolveFilteredGateIds(access, undefined, gateIdsParam);
+
+      const { startDate, endDate, severity, type } = req.query;
       const filter = {
         startDate: startDate as string | undefined,
         endDate: endDate as string | undefined,
-        gateId: gateId ? parseInt(gateId as string, 10) : undefined,
+        gateId: targetGateIds.length === 1 ? targetGateIds[0] : undefined,
+        gateIds: targetGateIds.length > 0 ? targetGateIds : undefined,
         severity: severity as string | undefined,
         type: type as string | undefined,
       };
@@ -1369,6 +1456,8 @@ router.get('/export', async (req: AuthRequest, res: Response, next: any) => {
         return await exportAttendanceExceptionExcel(res, data, { filenameBase });
       } else if (format === 'pdf') {
         return await exportAttendanceExceptionPdf(res, data, { filenameBase });
+      } else if (format === 'csv') {
+        return exportAttendanceExceptionCsv(res, data, { filenameBase });
       } else {
         return await exportAttendanceExceptionExcel(res, data, { filenameBase });
       }
@@ -1576,8 +1665,9 @@ router.put('/events/:id', requireModule('reports'), async (req: AuthRequest, res
 
     const updatedEvent = await prisma.$transaction(async (tx) => {
       const newOpened = openedAt ? new Date(openedAt) : existing.openedAt;
-      const newClosed = closedAt ? new Date(closedAt) : existing.closedAt;
-      let durationSeconds = existing.durationSeconds;
+      // Bug 3.2 fix: handle explicit closedAt: null so events can be reopened
+      const newClosed = closedAt === null ? null : (closedAt ? new Date(closedAt) : existing.closedAt);
+      let durationSeconds: number | null = closedAt === null ? null : existing.durationSeconds;
       if (newClosed) {
         durationSeconds = Math.max(0, Math.round((newClosed.getTime() - newOpened.getTime()) / 1000));
       }

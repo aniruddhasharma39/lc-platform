@@ -44,7 +44,7 @@ interface ZoneRef {
 interface DesignationInfo {
   name: string;
   seniority: number;
-  level: 'DIVISIONAL' | 'STATION' | 'GATE';
+  level: 'ZONAL' | 'DIVISIONAL' | 'STATION' | 'GATE';
   maxGates?: number;
   immediateSuperior: string | null;
   description: string;
@@ -178,6 +178,7 @@ export default function Register({ onGoToLogin }: Props) {
   const availableDesignations = currentDeptInfo?.designations || [];
   const currentDesigInfo = availableDesignations.find(d => d.name === selectedDesignation);
 
+  const isZonalLevel = currentDesigInfo?.level === 'ZONAL';
   const isStationLevel = currentDesigInfo?.level === 'STATION' || currentDesigInfo?.level === 'GATE';
   const isGateman = currentDesigInfo?.name === 'Gateman';
 
@@ -346,7 +347,7 @@ export default function Register({ onGoToLogin }: Props) {
       return;
     }
 
-    if (!selectedZone || !selectedDivision) {
+    if (!selectedZone || (!isZonalLevel && !selectedDivision)) {
       setError('Please select Railway Zone and Division with active installations.');
       return;
     }
@@ -756,7 +757,7 @@ export default function Register({ onGoToLogin }: Props) {
                   >
                     {availableDesignations.map(d => (
                       <option key={d.name} value={d.name}>
-                        {d.name} {d.immediateSuperior ? `(Reports to ${d.immediateSuperior})` : '(Divisional Head)'}
+                        {d.name} {d.level === 'ZONAL' ? '(Zonal Level)' : (d.immediateSuperior ? `(Reports to ${d.immediateSuperior})` : '(Divisional Head)')}
                       </option>
                     ))}
                   </select>

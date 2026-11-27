@@ -61,7 +61,10 @@ model User {
 
   // Roster relations
   assignedRosters     GateDutyRoster[]       @relation("AssignedGateman")
+  activeWorkedRosters GateDutyRoster[]       @relation("ActiveWorkingGateman")
   createdRosters      GateDutyRoster[]       @relation("RosterCreator")
+  swapRequestsSent    ShiftSwapRequest[]     @relation("SwapRequester")
+  swapRequestsReceived ShiftSwapRequest[]    @relation("SwapReceiver")
 
   // Facial Biometrics & Attendance
   isFaceEnrolled       Boolean                @default(false)
@@ -74,6 +77,7 @@ model User {
   faceEnrollConfidence Float?
   faceLockoutUntil     DateTime?
   shiftAttendances     ShiftAttendance[]      @relation("UserAttendances")
+  rosteredAttendances  ShiftAttendance[]      @relation("RosteredGatemanAttendances")
   approvedAttendances  ShiftAttendance[]      @relation("AttendanceApprover")
   faceReenrollments    FaceReenrollmentRequest[] @relation("UserReenrollments")
   reviewedReenrollments FaceReenrollmentRequest[] @relation("ReenrollmentReviewer")
@@ -192,6 +196,7 @@ model LCGate {
   shiftConfigs     GateShiftConfig[]
   dutyRosters      GateDutyRoster[]
   shiftAttendances ShiftAttendance[]
+  swapRequests     ShiftSwapRequest[]
 }
 
 model MasterUnit {
@@ -450,6 +455,7 @@ model Station {
   shiftConfigs         GateShiftConfig[]
   dutyRosters          GateDutyRoster[]
   shiftAttendances     ShiftAttendance[]
+  swapRequests         ShiftSwapRequest[]
 
   @@index([zone, division])
   @@index([code])
@@ -502,16 +508,21 @@ model GateDutyRoster {
   secondaryEnd   String?   // "24:00"
   gatemanUserId  Int
   gateman        User      @relation("AssignedGateman", fields: [gatemanUserId], references: [id], onDelete: Cascade)
+  activeGatemanUserId Int?
+  activeGateman  User?     @relation("ActiveWorkingGateman", fields: [activeGatemanUserId], references: [id], onDelete: SetNull)
+  isSwapped      Boolean   @default(false)
   createdById    Int
   createdBy      User      @relation("RosterCreator", fields: [createdById], references: [id], onDelete: Cascade)
   notifiedAt     DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   shiftAttendances ShiftAttendance[]
+  swapRequests   ShiftSwapRequest[]
 
-  @@unique([gateId, date, shiftName])
+  @@unique([gateId, date, shiftName, gatemanUserId])
   @@index([stationId, date])
   @@index([gatemanUserId])
+  @@index([activeGatemanUserId])
   @@index([gateId, isPermanent, dayOfWeek])
   @@index([gatemanUserId, isPermanent, dayOfWeek])
 }
@@ -520,6 +531,14 @@ model ShiftAttendance {
   id               Int             @id @default(autoincrement())
   userId           Int
   user             User            @relation("UserAttendances", fields: [userId], references: [id], onDelete: Cascade)
+  rosteredUserId   Int?
+  rosteredUser     User?           @relation("RosteredGatemanAttendances", fields: [rosteredUserId], references: [id], onDelete: SetNull)
+  isSubstitute     Boolean         @default(false)
+  substituteType   String?         // "MUTUAL_SWAP", "EMERGENCY_RELIEVER", "REST_DAY_RELIEF", "SUPERVISOR_DEPUTED"
+  substituteReason String?
+  swapRequestId    Int?
+  swapRequest      ShiftSwapRequest? @relation(fields: [swapRequestId], references: [id], onDelete: SetNull)
+
   rosterId         Int?
   roster           GateDutyRoster? @relation(fields: [rosterId], references: [id], onDelete: SetNull)
   gateId           Int?
@@ -536,6 +555,8 @@ model ShiftAttendance {
   longitude        Float
   distanceMeters   Float           // Computed distance from target gate or station
   geofencePassed   Boolean         @default(false)
+  accuracyMeters   Float?          // Device GPS accuracy radius (meters)
+  isMockedLocation Boolean         @default(false) // Fake GPS detection
 
   // Biometric audit
   similarityScore  Float?          // e.g. 98.6%
@@ -545,6 +566,10 @@ model ShiftAttendance {
   // Shift compliance status
   status           String          @default("PRESENT") // PRESENT, LATE, EARLY_LEAVING, OVERTIME, MANUAL_PENDING, MANUAL_APPROVED, REJECTED
   minutesLate      Int             @default(0)
+
+  // Remote Offline Cabin Sync Audit
+  isOfflineSync    Boolean         @default(false)
+  clientRecordedAt DateTime?       // Original punch timestamp on remote mobile device
 
   // Fallback audit
   isManualFallback Boolean         @default(false)
@@ -557,8 +582,40 @@ model ShiftAttendance {
   updatedAt        DateTime        @updatedAt
 
   @@index([userId, date])
+  @@index([rosteredUserId, date])
   @@index([gateId, date])
   @@index([stationId, date])
+  @@index([isSubstitute])
+}
+
+model ShiftSwapRequest {
+  id               Int             @id @default(autoincrement())
+  requesterId      Int
+  requester        User            @relation("SwapRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  receiverId       Int
+  receiver         User            @relation("SwapReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
+  rosterId         Int
+  roster           GateDutyRoster  @relation(fields: [rosterId], references: [id], onDelete: Cascade)
+  gateId           Int
+  gate             LCGate          @relation(fields: [gateId], references: [id], onDelete: Cascade)
+  stationId        Int
+  station          Station         @relation(fields: [stationId], references: [id], onDelete: Cascade)
+  date             String          // YYYY-MM-DD
+  shiftName        String          // e.g. "Morning Shift"
+  reason           String          // Reason for swap
+  status           String          @default("PENDING") // PENDING, ACCEPTED, DECLINED, CANCELLED
+  acceptedAt       DateTime?
+  declinedAt       DateTime?
+  cancelledAt      DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  shiftAttendances ShiftAttendance[]
+
+  @@index([requesterId, date])
+  @@index([receiverId, date])
+  @@index([gateId, date])
+  @@index([status])
 }
 
 model FaceReenrollmentRequest {

@@ -128,6 +128,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   final Map<int, String> _requestApprovalStates = {}; // 'PENDING' | 'APPROVING' | 'APPROVED' | 'REJECTING'
 
   static const Map<String, int> _roleSeniority = {
+    // Zonal Level (Apex Executives)
+    'general manager': 0,
+    'gm': 0,
+    'principal chief engineer': 5,
+    'principle chief engineer': 5,
+    'pce': 5,
+
     // Engineering Department (Top-down Railway Seniority Order)
     'senior den': 10,
     'den': 20,
@@ -153,10 +160,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   static String _getDepartmentForRole(String roleName) {
     final rn = roleName.trim().toLowerCase();
     if (rn == 'developer') return 'ADMIN';
-    if (rn.contains('den') || rn.contains('cpwi') || rn.contains('pwi') || rn.contains('engineering') || rn.contains('restkeeper') || rn.contains('gateman')) {
+    if (rn.contains('chief engineer') || rn == 'pce' || rn.contains('den') || rn.contains('cpwi') || rn.contains('pwi') || rn.contains('engineering') || rn.contains('restkeeper') || rn.contains('gateman')) {
       return 'ENGINEERING';
     }
-    if (rn.contains('dom') || rn.contains('operating') || rn.contains('station master') || rn.contains('traffic')) {
+    if (rn.contains('general manager') || rn == 'gm' || rn.contains('dom') || rn.contains('operating') || rn.contains('station master') || rn.contains('traffic')) {
       return 'OPERATING';
     }
     return 'OTHER';
@@ -312,6 +319,46 @@ class _DashboardScreenState extends State<DashboardScreen> {
       !_isAttendanceStaff &&
       (_isFieldSupervisor || _isDivisionalOfficer || _isStationMaster || _isSystemAdmin);
 
+  // Zonal Apex Executives (General Manager, Principal Chief Engineer)
+  bool get _isZonalLevel {
+    final role = _cleanedRole;
+    final desig = (widget.user['designation'] ?? '').toString().toLowerCase();
+    final div = (widget.user['division'] ?? '').toString().toLowerCase();
+    return role.contains('general manager') ||
+        role.contains('chief engineer') ||
+        desig.contains('general manager') ||
+        desig.contains('chief engineer') ||
+        div == 'all divisions';
+  }
+
+  Widget _buildDrawerItem(String title, IconData icon, String viewSlug) {
+    final isSelected = _currentView == viewSlug || (viewSlug == 'duty-roster' && _currentView == 'roster');
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      child: ListTile(
+        dense: true,
+        tileColor: isSelected ? AppColors.primary : Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        title: Text(
+          title,
+          style: TextStyle(
+            fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+            color: isSelected ? Colors.white : const Color(0xFF1E293B),
+            fontSize: 13.5,
+          ),
+        ),
+        leading: Icon(
+          icon,
+          color: isSelected ? Colors.white : const Color(0xFF64748B),
+        ),
+        onTap: () {
+          _switchView(viewSlug);
+          Navigator.pop(context);
+        },
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -370,6 +417,47 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return prefs.getString('token') ?? '';
   }
 
+  bool _isLoggingOut = false;
+
+  Future<bool> _tryRefreshAccessToken() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final refreshToken = prefs.getString('refreshToken');
+      if (refreshToken == null || refreshToken.isEmpty) return false;
+      final res = await http.post(
+        Uri.parse('$baseUrl/auth/refresh'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({'refreshToken': refreshToken}),
+      ).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final data = json.decode(res.body);
+        if (data is Map && data['token'] != null) {
+          await prefs.setString('token', data['token'].toString());
+          if (data['refreshToken'] != null) {
+            await prefs.setString('refreshToken', data['refreshToken'].toString());
+          }
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<void> _handleSessionExpired() async {
+    if (_isLoggingOut) return;
+    // Try refreshing access token once before forcing logout
+    if (await _tryRefreshAccessToken()) {
+      return;
+    }
+    if (_isLoggingOut) return;
+    _isLoggingOut = true;
+    _notifsTimer?.cancel();
+    HomeCacheService.instance.clearUserCache(_userId);
+    LCGatesCacheService.instance.hardClear(_userId);
+    ReportsCacheService.instance.clearUserCache(_userId);
+    widget.onLogout();
+  }
+
   Future<void> _fetchNotifications() async {
     try {
       final token = await _getToken();
@@ -388,11 +476,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           });
         }
       } else if (res.statusCode == 401) {
-        _notifsTimer?.cancel();
-        HomeCacheService.instance.clearUserCache(_userId);
-        LCGatesCacheService.instance.hardClear(_userId);
-        ReportsCacheService.instance.clearUserCache(_userId);
-        widget.onLogout();
+        await _handleSessionExpired();
       }
     } catch (_) {}
   }
@@ -788,7 +872,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 },
                                 child: InkWell(
                                   onTap: () {
-                                    _markNotificationRead(itemId);
+                                    // Bug 2.7 fix: call only _dismissNotification to avoid concurrent AppSetting race
                                     _dismissNotification(itemId);
                                     Navigator.pop(sheetContext);
                                     if (item['targetModule'] != null || item['link'] != null) {
@@ -951,6 +1035,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
 
       if (mounted) {
+        if (result.status == HomeSyncStatus.unauthorized) {
+          await _handleSessionExpired();
+          return;
+        }
         if (result.cacheData != null) {
           setState(() {
             _dashboardSummary = Map<String, dynamic>.from(result.cacheData!.data);
@@ -1007,6 +1095,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _handleBack() {
+    if (_currentView == 'reports' ||
+        _currentView == 'duty-roster' ||
+        _currentView == 'manage-users' ||
+        _currentView == 'branding' ||
+        _currentView == 'registration' ||
+        _currentView == 'cluster' ||
+        _currentView == 'devices' ||
+        _currentView == 'roles') {
+      _viewHistory.clear();
+      setState(() => _currentView = 'home');
+      return;
+    }
     if (_viewHistory.isNotEmpty) {
       final prev = _viewHistory.removeLast();
       setState(() => _currentView = prev);
@@ -1046,11 +1146,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final resBranding = results[3];
 
       if (resRoles.statusCode == 401 || resMods.statusCode == 401 || resUsers.statusCode == 401) {
-        _notifsTimer?.cancel();
-        HomeCacheService.instance.clearUserCache(_userId);
-        LCGatesCacheService.instance.hardClear(_userId);
-        ReportsCacheService.instance.clearUserCache(_userId);
-        widget.onLogout();
+        await _handleSessionExpired();
         return;
       }
 
@@ -2280,6 +2376,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ),
             const Divider(height: 1, thickness: 1, color: Color(0xFFE5E7EB)),
+            if (_isZonalLevel) ...[
+              _buildDrawerItem('Home', Icons.home_rounded, 'home'),
+              _buildDrawerItem('My Gates', Icons.traffic_rounded, 'lc-gates'),
+              _buildDrawerItem('Reports', Icons.assessment_rounded, 'reports'),
+              _buildDrawerItem('Division Duty Roster', Icons.calendar_month_rounded, 'duty-roster'),
+              _buildDrawerItem('Manage Users', Icons.manage_accounts_rounded, 'manage-users'),
+            ] else ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
               child: ListTile(
@@ -2479,6 +2582,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               );
             }),
+            ],
 
             ListTile(
               title: const Text('Logout', style: TextStyle(color: AppColors.danger)),
@@ -2514,7 +2618,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_currentView == 'reports') {
       return ReportsScreen(
         user: widget.user,
-        onBack: _handleBack,
+        onBack: () {
+          _viewHistory.clear();
+          setState(() => _currentView = 'home');
+        },
       );
     }
     if (_currentView == 'manage-users') return _buildAdminDashboard();
@@ -2523,6 +2630,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_currentView == 'registration') return RegistrationBuilderScreen(user: widget.user);
     if (_currentView == 'cluster') return ClusterMainScreen(user: widget.user);
     if (_currentView == 'devices' || _currentView == 'device-registry') return DeviceRegistryScreen(user: widget.user);
+    if (_currentView == 'profile') return ProfileScreen(user: widget.user);
     
     return Center(child: Text('Module $_currentView not implemented yet.'));
   }
@@ -2804,7 +2912,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             ),
                             SizedBox(height: 2),
                             Text(
-                              'Mark GPS-geofenced biometric attendance with Rekognition',
+                              'Mark GPS-geofenced biometric facial attendance',
                               style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
                             ),
                           ],
@@ -3631,6 +3739,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // Fallback: Railway hierarchy seniority matrix
     final viewerRole = (widget.user['role'] ?? '').toString();
     final seniorityMap = <String, int>{
+      'General Manager': 0,
+      'Principal Chief Engineer': 0,
       'Senior DOM': 1,
       'Senior DEN': 1,
       'DOM': 2,
@@ -3647,6 +3757,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     };
 
     final deptMap = <String, String>{
+      'General Manager': 'Operations',
+      'Principal Chief Engineer': 'Engineering',
       'Senior DOM': 'Operations',
       'DOM': 'Operations',
       'ADOM/AOM': 'Operations',

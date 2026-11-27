@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { authenticate } from '../middleware/auth';
+import { isRosterAuthor } from './roster';
+import { isDeveloperUser } from '../lib/railwayHierarchy';
 
 const router = Router();
 router.use(authenticate);
@@ -31,7 +33,8 @@ const shiftConfigSchema = z.object({
     id: z.union([z.string(), z.number()]),
     name: z.string().min(1, 'Shift name is required'),
     startTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, 'Format must be HH:mm (24hr)'),
-    endTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, 'Format must be HH:mm (24hr)'),
+    // Bug 2.6 fix: allow '24:00' for LC-91 3-shift preset end time
+    endTime: z.string().regex(/^(([0-1]?[0-9]|2[0-3]):[0-5][0-9]|24:00)$/, 'Format must be HH:mm (24hr)'),
   })).min(1, 'At least 1 shift must be defined'),
 });
 
@@ -98,7 +101,35 @@ router.get('/config', async (req: any, res, next) => {
  */
 router.post('/config', async (req: any, res, next) => {
   try {
+    // Bug 2.4 fix: require roster-author role and division/station jurisdiction
+    if (!isRosterAuthor(req.user)) {
+      return res.status(403).json({
+        error: 'Forbidden: Only PWI, CPWI, or authorized officers can modify shift configurations.',
+      });
+    }
+
     const data = shiftConfigSchema.parse(req.body);
+    if (!isDeveloperUser(req.user) && req.user.division && req.user.division !== 'All Divisions') {
+      if (data.gateId) {
+        const gate = await prisma.lCGate.findUnique({
+          where: { id: data.gateId },
+          include: { station: { select: { division: true } } },
+        });
+        const gateDiv = gate?.division || gate?.station?.division;
+        if (gateDiv && gateDiv.toLowerCase() !== req.user.division.toLowerCase()) {
+          return res.status(403).json({ error: 'Forbidden: Gate is outside your division jurisdiction.' });
+        }
+      } else if (data.stationId) {
+        const station = await prisma.station.findUnique({
+          where: { id: data.stationId },
+          select: { division: true },
+        });
+        if (station?.division && station.division.toLowerCase() !== req.user.division.toLowerCase()) {
+          return res.status(403).json({ error: 'Forbidden: Station is outside your division jurisdiction.' });
+        }
+      }
+    }
+
     const shiftsJson = JSON.stringify(data.shifts);
 
     let config;

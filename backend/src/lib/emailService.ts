@@ -684,6 +684,11 @@ export interface GateEmailAlertOptions {
  * Dispatches branded Brevo email alerts and records an audit log.
  */
 export async function checkAndDispatchGateStateEmailAlert(options: GateEmailAlertOptions) {
+  // Gate state transition emails are currently disabled (reserved for other notification types)
+  return { dispatched: 0, reason: 'GATE_STATE_EMAILS_DISABLED', results: [] };
+}
+
+export async function checkAndDispatchGateStateEmailAlert_Disabled(options: GateEmailAlertOptions) {
   const { deviceId, gateId, masterId, masterSerial, thingName, newState, timestamp = new Date() } = options;
 
   if (newState !== 'OPEN') {

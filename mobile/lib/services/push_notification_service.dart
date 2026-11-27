@@ -65,8 +65,9 @@ class PushNotificationService {
       FirebaseMessaging.onMessage.listen((RemoteMessage message) {
         final notification = message.notification;
         if (notification != null) {
+          final gateId = int.tryParse(message.data['gateId'] ?? '') ?? 1001;
           _localNotifications.show(
-            notification.hashCode,
+            gateId,
             notification.title ?? 'LC Platform Alert',
             notification.body ?? '',
             NotificationDetails(
@@ -79,6 +80,7 @@ class PushNotificationService {
                 priority: Priority.high,
                 playSound: true,
                 enableVibration: true,
+                tag: 'gate_$gateId',
               ),
             ),
             payload: jsonEncode(message.data),

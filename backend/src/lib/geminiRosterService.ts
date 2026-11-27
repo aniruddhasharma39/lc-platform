@@ -24,6 +24,18 @@ function detectMimeType(buffer: Buffer, originalMime?: string): string {
   return 'image/jpeg';
 }
 
+export type RosterPeriodType = 'AUTO' | 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY_CYCLICAL';
+export type RosterShiftRegime = 'AUTO' | '8_HOUR_3_SHIFT' | '12_HOUR_2_SHIFT';
+
+export interface RosterScanOptions {
+  division?: string;
+  hintGateId?: number;
+  hintStationId?: number;
+  weekStartDate?: string;
+  periodType?: RosterPeriodType;
+  shiftRegime?: RosterShiftRegime;
+}
+
 export interface ExtractedShiftTiming {
   name: string;
   startTime: string; // HH:mm
@@ -45,9 +57,19 @@ export interface ExtractedRosterJson {
     stationCode?: string;
     division?: string;
   };
+  periodType?: RosterPeriodType;
+  shiftRegime?: RosterShiftRegime;
   week?: {
     startDate?: string;
     endDate?: string;
+    rawDateText?: string;
+  };
+  dateRange?: {
+    startDate?: string;
+    endDate?: string;
+    targetDate?: string;
+    month?: number;
+    year?: number;
     rawDateText?: string;
   };
   shiftTimings?: ExtractedShiftTiming[];
@@ -78,7 +100,7 @@ export interface ReconciledStaffRow {
     stationName?: string;
   } | null;
   matchConfidence: number; // 0.0 to 1.0
-  schedule: Record<string, string>; // Sunday -> Saturday codes
+  schedule: Record<string, string>; // Sunday -> Saturday or date keys
   dateAssignments: Array<{
     date: string;
     dayOfWeek: string;
@@ -92,6 +114,8 @@ export interface ReconciledStaffRow {
 export interface ReconciledRosterResult {
   success: boolean;
   modelUsed: string;
+  periodType: RosterPeriodType;
+  shiftRegime: RosterShiftRegime;
   gate: {
     id: number;
     lcNumber: string;
@@ -103,7 +127,7 @@ export interface ReconciledRosterResult {
   };
   weekStartDate: string;
   weekEndDate: string;
-  days: Array<{ dayOfWeek: string; date: string }>;
+  days: Array<{ dayOfWeek: string; date: string; dayLabel?: string }>;
   shiftTimings: ExtractedShiftTiming[];
   staffRows: ReconciledStaffRow[];
   candidateGatemen: Array<{
@@ -179,23 +203,81 @@ function levenshteinDistance(s1: string, s2: string): number {
 /**
  * Standardize shift codes from raw OCR values
  */
-function normalizeShiftCode(rawCode: string | undefined): string {
+function normalizeShiftCode(rawCode: string | undefined, defaultRegime?: string): string {
   if (!rawCode) return '-';
   const c = rawCode.trim().toUpperCase();
 
-  if (c === 'W/R' || c === 'WR' || c === 'REST' || c === 'WEEKLY REST' || c === 'R') return 'W/R';
+  if (c === 'W/R' || c === 'WR' || c === 'REST' || c === 'WEEKLY REST' || c === 'R' || c === 'CR') return 'W/R';
   if (c === 'N/R' || c === 'NR' || c === 'NIGHT REST') return 'N/R';
-  if (c === '-' || c === 'OFF' || c === 'RELIEF' || c === 'NIL' || c === 'NA') return '-';
+  if (c === '-' || c === 'OFF' || c === 'RELIEF' || c === 'NIL' || c === 'NA' || c === 'CL' || c === 'LAP') return '-';
 
-  // Normalize HH-HH e.g. "6-14" -> "06-14", "14-22" -> "14-22"
-  const match = c.match(/(\d{1,2})[\s\-:to]+(\d{1,2})/i);
-  if (match) {
-    const startH = match[1].padStart(2, '0');
-    const endH = match[2].padStart(2, '0');
+  // Common Indian Railway single-letter codes
+  if (c === 'M' || c === 'MORNING' || c === '1ST' || c === 'FIRST') return '06-14';
+  if (c === 'E' || c === 'EVENING' || c === '2ND' || c === 'SECOND') return '14-22';
+  if (c === 'N' || c === 'NIGHT' || c === '3RD' || c === 'THIRD') {
+    return defaultRegime === '12_HOUR_2_SHIFT' ? '20-08' : '22-06';
+  }
+  if (c === 'D' || c === 'DAY') return defaultRegime === '12_HOUR_2_SHIFT' ? '08-20' : '07-19';
+  if (c === 'G' || c === 'GEN' || c === 'GENERAL') return '09-17';
+
+  // Full time range: e.g. "06:00 - 14:00", "06.30 to 14.30", "6-14", "19:00-24:00"
+  const rangeMatch = c.match(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|TO|–|—)\s*(\d{1,2})(?:[:.](\d{2}))?/i);
+  if (rangeMatch) {
+    const startH = rangeMatch[1].padStart(2, '0');
+    const startM = rangeMatch[2] || '00';
+    const endH = rangeMatch[3].padStart(2, '0');
+    const endM = rangeMatch[4] || '00';
+    if (startM !== '00' || endM !== '00') {
+      return `${startH}:${startM}-${endH}:${endM}`;
+    }
     return `${startH}-${endH}`;
   }
 
   return rawCode.trim();
+}
+
+function resolveTimesFromCode(
+  normCode: string,
+  shiftTimings: ExtractedShiftTiming[],
+  effectiveRegime: RosterShiftRegime
+): { startTime: string; endTime: string; shiftName: string } {
+  if (normCode === 'W/R') return { startTime: '00:00', endTime: '00:00', shiftName: 'Weekly Rest (W/R)' };
+  if (normCode === 'N/R') return { startTime: '00:00', endTime: '00:00', shiftName: 'Night Rest (N/R)' };
+  if (normCode === '-') return { startTime: '00:00', endTime: '00:00', shiftName: 'Off / Not Assigned' };
+
+  const timing = shiftTimings.find(st => st.code === normCode);
+  if (timing) {
+    return {
+      startTime: timing.startTime,
+      endTime: timing.endTime,
+      shiftName: timing.name,
+    };
+  }
+
+  const knownMap: Record<string, { startTime: string; endTime: string; shiftName: string }> = {
+    '06-14': { startTime: '06:00', endTime: '14:00', shiftName: 'Morning Shift' },
+    '14-22': { startTime: '14:00', endTime: '22:00', shiftName: 'Evening Shift' },
+    '22-06': { startTime: '22:00', endTime: '06:00', shiftName: 'Night Shift' },
+    '08-20': { startTime: '08:00', endTime: '20:00', shiftName: 'Day Shift' },
+    '20-08': { startTime: '20:00', endTime: '08:00', shiftName: 'Night Shift' },
+    '07-19': { startTime: '07:00', endTime: '19:00', shiftName: 'Day Shift' },
+    '19-24': { startTime: '19:00', endTime: '24:00', shiftName: 'Evening Shift' },
+    '00-07': { startTime: '00:00', endTime: '07:00', shiftName: 'Night Shift' },
+    '09-17': { startTime: '09:00', endTime: '17:00', shiftName: 'General Shift' },
+  };
+  if (knownMap[normCode]) return knownMap[normCode];
+
+  const hhmmMatch = normCode.match(/^(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?$/);
+  if (hhmmMatch) {
+    const startTime = `${hhmmMatch[1].padStart(2, '0')}:${hhmmMatch[2] || '00'}`;
+    const endH = hhmmMatch[3].padStart(2, '0');
+    const endTime = `${endH}:${hhmmMatch[4] || '00'}`;
+    return { startTime, endTime, shiftName: `Shift (${startTime} - ${endTime})` };
+  }
+
+  const defaultStart = effectiveRegime === '12_HOUR_2_SHIFT' ? '08:00' : '06:00';
+  const defaultEnd = effectiveRegime === '12_HOUR_2_SHIFT' ? '20:00' : '14:00';
+  return { startTime: defaultStart, endTime: defaultEnd, shiftName: 'Shift' };
 }
 
 /**
@@ -204,12 +286,7 @@ function normalizeShiftCode(rawCode: string | undefined): string {
 export async function analyzeRosterChartWithGemini(
   imageBuffer: Buffer,
   mimeType: string = 'image/jpeg',
-  options: {
-    division?: string;
-    hintGateId?: number;
-    hintStationId?: number;
-    weekStartDate?: string;
-  } = {}
+  options: RosterScanOptions = {}
 ): Promise<ReconciledRosterResult> {
   const rawKey = process.env.GEMINI_API_KEY || '';
   const apiKey = rawKey.trim().replace(/^["'\s\\]+|["'\s\\]+$/g, '').trim();
@@ -220,27 +297,50 @@ export async function analyzeRosterChartWithGemini(
   const effectiveMimeType = detectMimeType(imageBuffer, mimeType);
   const base64Data = imageBuffer.toString('base64');
 
+  const periodHint = options.periodType && options.periodType !== 'AUTO'
+    ? `The supervisor specified this is a ${options.periodType} duty roster.`
+    : 'Auto-detect whether this is a DAILY (1 day), WEEKLY (7 days), MONTHLY (28-31 days), or YEARLY_CYCLICAL (master rotating pattern) roster.';
+
+  const regimeHint = options.shiftRegime && options.shiftRegime !== 'AUTO'
+    ? `The supervisor specified this gate operates under a ${options.shiftRegime === '12_HOUR_2_SHIFT' ? '12-hour (2 shifts: Day/Night)' : '8-hour (3 shifts: Morning/Evening/Night)'} regime.`
+    : 'Detect whether the gate follows 8-hour (3 shifts: Morning, Evening, Night) or 12-hour (2 shifts: Day, Night) shifts.';
+
   const promptText = `
 You are an expert Indian Railways Level Crossing (LC) Gate Duty Roster digitization engine.
-Analyze the provided weekly duty roster chart image (Official LC Gate Duty Roster prepared by PWI / JE P-Way and countersigned by CPWI / SSE P-Way).
+Analyze the provided duty roster chart image (Official LC Gate Duty Roster prepared by PWI / JE P-Way and countersigned by CPWI / SSE P-Way).
+${periodHint}
+${regimeHint}
 Extract all details with extreme precision into a JSON object conforming exactly to the schema.
 
 Guidelines:
 1. "gate": Identify LC Gate Number (e.g. "LC-30", "LC-40", "LC-91", "LC-63", "Gate 91"), Station Name (e.g. "Kasu", "Nagothane", "Satara", "Targaon", "Viramgam"), Station Code (e.g. "KASU", "NGTN", "STR", "TAZ", "VG"), and Railway Division.
-2. "week": Identify the 7-day week date range if indicated (Start Date and End Date in YYYY-MM-DD format). If year is missing, assume 2026. If only day/month is visible, calculate 7 days starting from Sunday.
-3. "shiftTimings": Identify shift definitions (e.g. Morning 06:00-14:00, Evening 14:00-22:00, Night 22:00-06:00; or 12hr shifts 07:00-19:00, 19:00-07:00 / 08:00-20:00, 20:00-08:00).
-   For each shift, provide name, startTime (HH:mm), endTime (HH:mm), and code (e.g. "06-14", "14-22", "22-06", "07-19", "08-20").
-4. "staffAssignments": For each staff member in the table rows:
+2. "periodType": "DAILY", "WEEKLY", "MONTHLY", or "YEARLY_CYCLICAL".
+3. "shiftRegime": "8_HOUR_3_SHIFT" (Morning 06-14, Evening 14-22, Night 22-06) or "12_HOUR_2_SHIFT" (Day 08-20, Night 20-08 or 07-19, 19-07).
+4. "dateRange":
+   - "startDate": Start Date in YYYY-MM-DD format (if year missing, assume 2026).
+   - "endDate": End Date in YYYY-MM-DD format.
+   - "targetDate": For DAILY rosters, the single date in YYYY-MM-DD format.
+   - "month": Month number (1-12) for MONTHLY rosters.
+   - "year": Year (e.g. 2026).
+   - "rawDateText": Raw text of the dates shown on chart.
+5. "shiftTimings": Identify shift definitions.
+   - For 8-hr: Morning 06:00-14:00 ("06-14"), Evening 14:00-22:00 ("14-22"), Night 22:00-06:00 ("22-06").
+   - For 12-hr: Day 08:00-20:00 ("08-20"), Night 20:00-08:00 ("20-08") or 07:00-19:00 ("07-19"), 19:00-07:00 ("19-07").
+6. "staffAssignments": For each staff member in the table rows:
    - "rawName": full name as written on the sheet
    - "designation": "Gateman", "Restkeeper", "Relief Gateman", etc.
    - "employeeId": token or employee ID if present, otherwise null
-   - "schedule": an object containing keys: "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday".
-     Value MUST be:
-     - Shift code (e.g. "06-14", "14-22", "22-06", "07-19", "08-20", "19-24", "00-07")
-     - "W/R" for Weekly Rest
-     - "N/R" for Night Rest
-     - "-" for Off / Not scheduled
-5. "authorities":
+   - "schedule": an object mapping day identifier to shift code:
+     * For WEEKLY: keys are "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday".
+     * For MONTHLY: keys are "1", "2", "3", ... "30" / "31" or dates.
+     * For DAILY: key is the target date (e.g. "2026-11-17") or day name.
+     * For YEARLY_CYCLICAL: MUST explicitly populate all 7 keys "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" for every staff row (never leave schedule empty or use only one key).
+     * Values MUST be:
+       - Shift code (e.g. "06-14", "14-22", "22-06", "08-20", "20-08", "07-19", "19-24", "00-07", "M", "E", "N", "D")
+       - "W/R" for Weekly Rest / Compensatory Rest
+       - "N/R" for Night Rest
+       - "-" for Off / Not scheduled / Leave
+7. "authorities":
    - "preparedByPwi": signature or name of PWI / JE P-Way if indicated
    - "countersignedByCpwi": signature or name of CPWI / SSE P-Way if indicated
 
@@ -252,7 +352,9 @@ Return ONLY raw JSON in this exact structure:
     "stationCode": "KASU",
     "division": "Mumbai CST"
   },
-  "week": {
+  "periodType": "WEEKLY",
+  "shiftRegime": "8_HOUR_3_SHIFT",
+  "dateRange": {
     "startDate": "2026-11-15",
     "endDate": "2026-11-21",
     "rawDateText": "15/11/2026 to 21/11/2026"
@@ -358,12 +460,7 @@ Return ONLY raw JSON in this exact structure:
 export async function reconcileRosterExtraction(
   raw: ExtractedRosterJson,
   modelUsed: string,
-  options: {
-    division?: string;
-    hintGateId?: number;
-    hintStationId?: number;
-    weekStartDate?: string;
-  }
+  options: RosterScanOptions = {}
 ): Promise<ReconciledRosterResult> {
   const warnings: string[] = [];
 
@@ -437,42 +534,103 @@ export async function reconcileRosterExtraction(
 
   const effectiveDivision = matchedGate.division || matchedGate.station?.division || options.division || 'Central Railway';
 
-  // 2. Resolve Week Dates (Sunday through Saturday)
-  let startDate: Date;
-  if (options.weekStartDate && /^\d{4}-\d{2}-\d{2}$/.test(options.weekStartDate)) {
-    startDate = new Date(options.weekStartDate + 'T00:00:00Z');
-  } else if (raw.week?.startDate && /^\d{4}-\d{2}-\d{2}$/.test(raw.week.startDate)) {
-    startDate = new Date(raw.week.startDate + 'T00:00:00Z');
-  } else {
-    // Current week's Sunday
-    const now = new Date();
-    const day = now.getUTCDay(); // 0 = Sunday
-    startDate = new Date(now);
-    startDate.setUTCDate(now.getUTCDate() - day);
-  }
+  // Determine Effective Period Type and Shift Regime
+  const effectivePeriodType: RosterPeriodType = (options.periodType && options.periodType !== 'AUTO')
+    ? options.periodType
+    : (raw.periodType || 'WEEKLY');
 
+  const effectiveRegime: RosterShiftRegime = (options.shiftRegime && options.shiftRegime !== 'AUTO')
+    ? options.shiftRegime
+    : (raw.shiftRegime || '8_HOUR_3_SHIFT');
+
+  // 2. Resolve Days according to periodType (Daily, Weekly, Monthly, Yearly Cyclical)
   const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const weekDays = dayNames.map((name, idx) => {
-    const d = new Date(startDate);
-    d.setUTCDate(startDate.getUTCDate() + idx);
-    return {
-      dayOfWeek: name,
-      date: d.toISOString().split('T')[0]
-    };
-  });
+  let resolvedDays: Array<{ dayOfWeek: string; date: string; dayLabel?: string }> = [];
+  let weekStartDateStr = '';
+  let weekEndDateStr = '';
 
-  const weekStartDateStr = weekDays[0].date;
-  const weekEndDateStr = weekDays[6].date;
+  if (effectivePeriodType === 'DAILY') {
+    let targetDateStr = raw.dateRange?.targetDate || raw.dateRange?.startDate || options.weekStartDate || new Date().toISOString().split('T')[0];
+    const d = new Date(targetDateStr + 'T00:00:00Z');
+    const dow = isNaN(d.getTime()) ? 'Sunday' : dayNames[d.getUTCDay()];
+    resolvedDays = [{
+      dayOfWeek: dow,
+      date: targetDateStr,
+      dayLabel: `Day (${targetDateStr})`
+    }];
+    weekStartDateStr = targetDateStr;
+    weekEndDateStr = targetDateStr;
+  } else if (effectivePeriodType === 'MONTHLY') {
+    const now = new Date();
+    const targetYear = raw.dateRange?.year || (options.weekStartDate ? parseInt(options.weekStartDate.slice(0, 4), 10) : now.getFullYear());
+    const targetMonth = raw.dateRange?.month || (options.weekStartDate ? parseInt(options.weekStartDate.slice(5, 7), 10) : (now.getMonth() + 1));
+    const numDays = new Date(targetYear, targetMonth, 0).getDate();
+
+    resolvedDays = [];
+    for (let dayNum = 1; dayNum <= numDays; dayNum++) {
+      const padDay = dayNum.toString().padStart(2, '0');
+      const padMonth = targetMonth.toString().padStart(2, '0');
+      const dateStr = `${targetYear}-${padMonth}-${padDay}`;
+      const d = new Date(dateStr + 'T00:00:00Z');
+      resolvedDays.push({
+        dayOfWeek: dayNames[d.getUTCDay()],
+        date: dateStr,
+        dayLabel: `Day ${dayNum}`
+      });
+    }
+    weekStartDateStr = resolvedDays[0].date;
+    weekEndDateStr = resolvedDays[resolvedDays.length - 1].date;
+  } else if (effectivePeriodType === 'YEARLY_CYCLICAL') {
+    resolvedDays = dayNames.map((name) => ({
+      dayOfWeek: name,
+      date: 'PERMANENT',
+      dayLabel: name
+    }));
+    weekStartDateStr = 'PERMANENT';
+    weekEndDateStr = 'PERMANENT';
+  } else {
+    // Default WEEKLY (7 days)
+    let startDate: Date;
+    if (options.weekStartDate && /^\d{4}-\d{2}-\d{2}$/.test(options.weekStartDate)) {
+      startDate = new Date(options.weekStartDate + 'T00:00:00Z');
+    } else if (raw.dateRange?.startDate && /^\d{4}-\d{2}-\d{2}$/.test(raw.dateRange.startDate)) {
+      startDate = new Date(raw.dateRange.startDate + 'T00:00:00Z');
+    } else if (raw.week?.startDate && /^\d{4}-\d{2}-\d{2}$/.test(raw.week.startDate)) {
+      startDate = new Date(raw.week.startDate + 'T00:00:00Z');
+    } else {
+      const now = new Date();
+      const day = now.getUTCDay();
+      startDate = new Date(now);
+      startDate.setUTCDate(now.getUTCDate() - day);
+    }
+
+    resolvedDays = dayNames.map((name, idx) => {
+      const d = new Date(startDate);
+      d.setUTCDate(startDate.getUTCDate() + idx);
+      return {
+        dayOfWeek: name,
+        date: d.toISOString().split('T')[0],
+        dayLabel: name
+      };
+    });
+    weekStartDateStr = resolvedDays[0].date;
+    weekEndDateStr = resolvedDays[6].date;
+  }
 
   // 3. Resolve Shift Timings
   let shiftTimings: ExtractedShiftTiming[] = [];
   if (Array.isArray(raw.shiftTimings) && raw.shiftTimings.length > 0) {
     shiftTimings = raw.shiftTimings.map(s => ({
       name: s.name || 'Shift',
-      startTime: s.startTime || '06:00',
-      endTime: s.endTime || '14:00',
-      code: normalizeShiftCode(s.code || `${s.startTime?.slice(0, 2)}-${s.endTime?.slice(0, 2)}`)
+      startTime: s.startTime || (effectiveRegime === '12_HOUR_2_SHIFT' ? '08:00' : '06:00'),
+      endTime: s.endTime || (effectiveRegime === '12_HOUR_2_SHIFT' ? '20:00' : '14:00'),
+      code: normalizeShiftCode(s.code || `${s.startTime?.slice(0, 2)}-${s.endTime?.slice(0, 2)}`, effectiveRegime)
     }));
+  } else if (effectiveRegime === '12_HOUR_2_SHIFT') {
+    shiftTimings = [
+      { name: 'Day Shift', startTime: '08:00', endTime: '20:00', code: '08-20' },
+      { name: 'Night Shift', startTime: '20:00', endTime: '08:00', code: '20-08' }
+    ];
   } else {
     // Default 3-shift 8hr
     shiftTimings = [
@@ -678,24 +836,61 @@ export async function reconcileRosterExtraction(
       warnings.push(`Staff member "${rawName}" could not be automatically matched to a registered user.`);
     }
 
-    // Standardize daily schedule
+    // Standardize daily schedule across resolved days
     const normalizedSchedule: Record<string, string> = {};
     const dateAssignments: ReconciledStaffRow['dateAssignments'] = [];
 
-    for (const wd of weekDays) {
-      const rawCode = item.schedule?.[wd.dayOfWeek];
-      const normCode = normalizeShiftCode(rawCode);
-      normalizedSchedule[wd.dayOfWeek] = normCode;
+    // Build case-insensitive trimmed lookup map so abbreviated/lowercase/cyclical keys resolve cleanly
+    const lowerSchedule: Record<string, string> = {};
+    if (item.schedule && typeof item.schedule === 'object') {
+      for (const [k, v] of Object.entries(item.schedule)) {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          lowerSchedule[k.trim().toLowerCase()] = String(v).trim();
+        }
+      }
+    }
+    const cyclicalFallback =
+      lowerSchedule['all'] ||
+      lowerSchedule['all days'] ||
+      lowerSchedule['daily'] ||
+      lowerSchedule['everyday'] ||
+      lowerSchedule['shift'] ||
+      lowerSchedule['pattern'] ||
+      ((item as any).shift ? String((item as any).shift).trim() : undefined);
+
+    for (const d of resolvedDays) {
+      const dowLower = d.dayOfWeek.toLowerCase();
+      const dowShort = dowLower.slice(0, 3);
+      let rawCode: string | undefined =
+        lowerSchedule[dowLower] ||
+        lowerSchedule[dowShort] ||
+        (d.date && d.date !== 'PERMANENT' ? lowerSchedule[d.date.toLowerCase()] : undefined) ||
+        (d.dayLabel ? lowerSchedule[d.dayLabel.toLowerCase()] : undefined);
+
+      if (!rawCode && d.date && d.date.includes('-')) {
+        const dayNum = parseInt(d.date.split('-')[2], 10);
+        if (!isNaN(dayNum)) {
+          rawCode = lowerSchedule[dayNum.toString()] || lowerSchedule[dayNum.toString().padStart(2, '0')];
+        }
+      }
+
+      if (!rawCode && (effectivePeriodType === 'YEARLY_CYCLICAL' || effectivePeriodType === 'DAILY')) {
+        rawCode = cyclicalFallback;
+      }
+
+      const normCode = normalizeShiftCode(rawCode, effectiveRegime);
+      normalizedSchedule[d.dayOfWeek] = normCode;
+      // Bug 1.5 fix: only set date key when d.date is a real calendar date (not 'PERMANENT')
+      if (d.date && d.date !== 'PERMANENT') {
+        normalizedSchedule[d.date] = normCode;
+      }
 
       // Find timing matching code
-      const timing = shiftTimings.find(st => st.code === normCode);
-      const startTime = timing ? timing.startTime : '07:00';
-      const endTime = timing ? timing.endTime : '19:00';
-      const shiftName = timing ? timing.name : (normCode === 'W/R' ? 'Weekly Rest' : normCode === 'N/R' ? 'Night Rest' : 'Shift');
+      const { startTime, endTime, shiftName } = resolveTimesFromCode(normCode, shiftTimings, effectiveRegime);
 
       dateAssignments.push({
-        date: wd.date,
-        dayOfWeek: wd.dayOfWeek,
+        date: d.date,
+        dayOfWeek: d.dayOfWeek,
         shiftCode: normCode,
         startTime,
         endTime,
@@ -717,18 +912,24 @@ export async function reconcileRosterExtraction(
   // If no staff extracted or table was empty, fallback with candidate gatemen assigned to this gate
   if (staffRows.length === 0) {
     warnings.push('No staff assignments were detected from the image. Populated default roster slots.');
+    const defaultCode = effectiveRegime === '12_HOUR_2_SHIFT' ? '08-20' : '06-14';
+    const defaultStart = effectiveRegime === '12_HOUR_2_SHIFT' ? '08:00' : '06:00';
+    const defaultEnd = effectiveRegime === '12_HOUR_2_SHIFT' ? '20:00' : '14:00';
+    const defaultName = effectiveRegime === '12_HOUR_2_SHIFT' ? 'Day Shift' : 'Morning Shift';
+
     for (const u of candidateUsers.slice(0, 3)) {
       const defaultSchedule: Record<string, string> = {};
       const dateAssignments: ReconciledStaffRow['dateAssignments'] = [];
-      for (const wd of weekDays) {
-        defaultSchedule[wd.dayOfWeek] = '06-14';
+      for (const d of resolvedDays) {
+        defaultSchedule[d.dayOfWeek] = defaultCode;
+        if (d.date) defaultSchedule[d.date] = defaultCode;
         dateAssignments.push({
-          date: wd.date,
-          dayOfWeek: wd.dayOfWeek,
-          shiftCode: '06-14',
-          startTime: '06:00',
-          endTime: '14:00',
-          shiftName: 'Morning Shift'
+          date: d.date,
+          dayOfWeek: d.dayOfWeek,
+          shiftCode: defaultCode,
+          startTime: defaultStart,
+          endTime: defaultEnd,
+          shiftName: defaultName
         });
       }
 
@@ -760,6 +961,8 @@ export async function reconcileRosterExtraction(
   return {
     success: true,
     modelUsed,
+    periodType: effectivePeriodType,
+    shiftRegime: effectiveRegime,
     gate: {
       id: matchedGate.id,
       lcNumber: matchedGate.lcNumber,
@@ -771,7 +974,7 @@ export async function reconcileRosterExtraction(
     },
     weekStartDate: weekStartDateStr,
     weekEndDate: weekEndDateStr,
-    days: weekDays,
+    days: resolvedDays,
     shiftTimings,
     staffRows,
     candidateGatemen: candidateGatemenList,

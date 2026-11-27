@@ -8,6 +8,7 @@ import { prisma } from '../lib/prisma';
 import {
   authenticate,
   ensureGateAccess,
+  isDeveloperUser,
   requireAdmin,
   requireAnyModule,
   requireDeviceIngestSecret,
@@ -546,43 +547,64 @@ router.get('/:id/telemetry', authenticate, async (req, res, next) => {
       return res.status(404).json({ error: 'Device not found in registry' });
     }
 
-    const [telemetries, healthChecks] = await Promise.all([
-      prisma.deviceTelemetry.findMany({
-        where: {
-          OR: [
-            { thingName: device.thingName },
-            { deviceRegistryId: device.id },
-          ],
-          NOT: [{ topic: { contains: '/request' } }],
-          status: { not: 'REQUESTED' },
-        },
+    const reqTab = typeof req.query.tab === 'string' ? req.query.tab.toLowerCase() : 'all';
+    const rawLimit = parseInt(req.query.limit as string, 10);
+    const limit = !isNaN(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 30;
+    const rawOffset = parseInt(req.query.offset as string, 10);
+    const offset = !isNaN(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+
+    const teleBaseWhere: any = {
+      OR: [
+        { thingName: device.thingName },
+        { deviceRegistryId: device.id },
+      ],
+      NOT: [{ topic: { contains: '/request' } }],
+      status: { not: 'REQUESTED' },
+    };
+    const healthBaseWhere: any = {
+      OR: [
+        { thingName: device.thingName },
+        { deviceRegistryId: device.id },
+      ],
+    };
+    const manifestWhere: any = {
+      AND: [teleBaseWhere, { topic: { contains: '/manifest' } }],
+    };
+    const genuineTeleWhere: any = {
+      AND: [
+        teleBaseWhere,
+        { NOT: [{ topic: { contains: '/manifest' } }, { topic: { contains: '/health' } }] },
+      ],
+    };
+
+    const [
+      totalTeleAnyCount,
+      totalManifestCount,
+      totalGenuineTeleCount,
+      totalHealthCount,
+      latestTeleRow,
+      latestManifestRow,
+      latestHealthRow,
+    ] = await Promise.all([
+      prisma.deviceTelemetry.count({ where: teleBaseWhere }).catch(() => 0),
+      prisma.deviceTelemetry.count({ where: manifestWhere }).catch(() => 0),
+      prisma.deviceTelemetry.count({ where: genuineTeleWhere }).catch(() => 0),
+      prisma.deviceHealthCheck.count({ where: healthBaseWhere }).catch(() => 0),
+      prisma.deviceTelemetry.findFirst({
+        where: genuineTeleWhere,
         orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
-        take: 100,
-      }).catch(() => []),
-      prisma.deviceHealthCheck.findMany({
-        where: {
-          OR: [
-            { thingName: device.thingName },
-            { deviceRegistryId: device.id },
-          ],
-        },
+      }).catch(() => null),
+      prisma.deviceTelemetry.findFirst({
+        where: manifestWhere,
+        orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+      }).catch(() => null),
+      prisma.deviceHealthCheck.findFirst({
+        where: healthBaseWhere,
         orderBy: { createdAt: 'desc' },
-        take: 50,
-      }).catch(() => [])
+      }).catch(() => null),
     ]);
 
-    const telemetryRecords = telemetries.filter(isGenuineTelemetryPacket);
-    if (telemetryRecords.length === 0 && (device as any).lastTelemetryId) {
-      const indexedTele = await prisma.deviceTelemetry.findUnique({
-        where: { id: (device as any).lastTelemetryId },
-      }).catch(() => null);
-      if (indexedTele && isGenuineTelemetryPacket(indexedTele)) {
-        telemetryRecords.push(indexedTele);
-      }
-    }
-    const manifestRecords = telemetries.filter(isManifestPacket);
-
-    const healthRecords = healthChecks.length > 0 ? healthChecks.map((h: any) => ({
+    const mapHealthRow = (h: any) => ({
       id: h.id,
       thingName: h.thingName,
       topic: `lc-gate/${h.thingName}/health`,
@@ -593,59 +615,111 @@ router.get('/:id/telemetry', authenticate, async (req, res, next) => {
       gateStatus: h.gateStatus,
       isDedicatedHealthCheck: true,
       packetType: 'HEALTH' as const,
-    })) : telemetries.filter(t =>
-      ((t.topic && t.topic.includes('/health') && !t.topic.includes('/request')) ||
-      (t.payload && typeof t.payload === 'object' && ((t.payload as any).action === 'HEALTH_CHECK_RESPONSE' || (t.payload as any).healthstatus !== undefined)))
-    ).map((t: any) => ({ ...t, packetType: 'HEALTH' as const }));
+    });
+
+    let pagedPayloads: any[] = [];
+    let tabTotal = 0;
+
+    if (reqTab === 'telemetry') {
+      tabTotal = totalGenuineTeleCount;
+      const rows = await prisma.deviceTelemetry.findMany({
+        where: genuineTeleWhere,
+        orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+        skip: offset,
+        take: limit,
+      }).catch(() => []);
+      pagedPayloads = rows
+        .filter(isGenuineTelemetryPacket)
+        .map((t: any) => normalizeTelemetryRecordForDisplay({ ...t, packetType: 'TELEMETRY' as const }));
+    } else if (reqTab === 'manifest') {
+      tabTotal = totalManifestCount;
+      const rows = await prisma.deviceTelemetry.findMany({
+        where: manifestWhere,
+        orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+        skip: offset,
+        take: limit,
+      }).catch(() => []);
+      pagedPayloads = rows.map((t: any) => normalizeTelemetryRecordForDisplay({ ...t, packetType: 'MANIFEST' as const }));
+    } else if (reqTab === 'health') {
+      tabTotal = totalHealthCount;
+      const rows = await prisma.deviceHealthCheck.findMany({
+        where: healthBaseWhere,
+        orderBy: { createdAt: 'desc' },
+        skip: offset,
+        take: limit,
+      }).catch(() => []);
+      pagedPayloads = rows.map((h: any) => normalizeTelemetryRecordForDisplay(mapHealthRow(h)));
+    } else {
+      // 'all' — merge telemetry + health checks up to (offset + limit) and slice exact window
+      tabTotal = totalTeleAnyCount + totalHealthCount;
+      const windowSize = offset + limit;
+      const [teleRows, healthRows] = await Promise.all([
+        prisma.deviceTelemetry.findMany({
+          where: teleBaseWhere,
+          orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+          take: windowSize,
+        }).catch(() => []),
+        prisma.deviceHealthCheck.findMany({
+          where: healthBaseWhere,
+          orderBy: { createdAt: 'desc' },
+          take: windowSize,
+        }).catch(() => []),
+      ]);
+
+      const merged: any[] = [];
+      const seenUids = new Set<string>();
+      for (const h of healthRows) {
+        const uid = `hc-${h.id}`;
+        if (!seenUids.has(uid)) {
+          seenUids.add(uid);
+          merged.push(normalizeTelemetryRecordForDisplay(mapHealthRow(h)));
+        }
+      }
+      for (const t of teleRows) {
+        const uid = `tel-${t.id}`;
+        if (!seenUids.has(uid)) {
+          seenUids.add(uid);
+          merged.push(normalizeTelemetryRecordForDisplay({ ...t, packetType: classifyTelemetryPacketType(t) }));
+        }
+      }
+      merged.sort((a, b) => {
+        const timeDiff = new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime();
+        if (timeDiff !== 0) return timeDiff;
+        return (Number(b.id) || 0) - (Number(a.id) || 0);
+      });
+      pagedPayloads = merged.slice(offset, offset + limit);
+    }
+
+    let resolvedLatestTele = latestTeleRow && isGenuineTelemetryPacket(latestTeleRow) ? latestTeleRow : null;
+    if (!resolvedLatestTele && (device as any).lastTelemetryId) {
+      const indexedTele = await prisma.deviceTelemetry.findUnique({
+        where: { id: (device as any).lastTelemetryId },
+      }).catch(() => null);
+      if (indexedTele && isGenuineTelemetryPacket(indexedTele)) {
+        resolvedLatestTele = indexedTele;
+      }
+    }
 
     const nowMs = Date.now();
     const conn = resolveAuthoritativeDeviceConnectivity(device, nowMs, [
-      telemetryRecords[0]?.receivedAt,
-      healthRecords[0]?.receivedAt,
-      telemetries[0]?.receivedAt,
+      resolvedLatestTele?.receivedAt,
+      latestHealthRow?.createdAt,
     ]);
     const computedStatus = conn.connectivityStatus;
     const isOnline = conn.isOnline;
 
-    // Single source of truth: align barrierState immediately with latest genuine /telemetry packet
-    const barrierState = resolveAuthoritativeBarrierState(device, telemetryRecords[0] || null);
+    const barrierState = resolveAuthoritativeBarrierState(device, resolvedLatestTele);
     const currentStatus = barrierState || 'NO_TELEMETRY';
 
-    const seenUids = new Set<string>();
-    const deduplicatedPayloads: any[] = [];
-    if (healthChecks.length > 0) {
-      for (const h of healthRecords) {
-        const uid = `hc-${h.id}`;
-        if (!seenUids.has(uid)) {
-          seenUids.add(uid);
-          deduplicatedPayloads.push(normalizeTelemetryRecordForDisplay(h));
-        }
-      }
-    }
-    for (const t of telemetries) {
-      const uid = `tel-${t.id}`;
-      if (!seenUids.has(uid)) {
-        seenUids.add(uid);
-        deduplicatedPayloads.push(normalizeTelemetryRecordForDisplay({
-          ...t,
-          packetType: classifyTelemetryPacketType(t),
-        }));
-      }
-    }
-    deduplicatedPayloads.sort((a, b) => {
-      const timeDiff = new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime();
-      if (timeDiff !== 0) return timeDiff;
-      return (Number(b.id) || 0) - (Number(a.id) || 0);
-    });
-
-    const taggedLatestTele = telemetryRecords[0]
-      ? normalizeTelemetryRecordForDisplay({ ...telemetryRecords[0], packetType: 'TELEMETRY' as const })
+    const taggedLatestTele = resolvedLatestTele
+      ? normalizeTelemetryRecordForDisplay({ ...resolvedLatestTele, packetType: 'TELEMETRY' as const })
       : null;
-
-    const latestManifest = manifestRecords[0]
-      ? normalizeTelemetryRecordForDisplay({ ...manifestRecords[0], packetType: 'MANIFEST' as const })
+    const latestManifest = latestManifestRow
+      ? normalizeTelemetryRecordForDisplay({ ...latestManifestRow, packetType: 'MANIFEST' as const })
       : null;
-    const normalizedHealthRecords = healthRecords.map(normalizeTelemetryRecordForDisplay);
+    const latestHealthCheck = latestHealthRow
+      ? normalizeTelemetryRecordForDisplay(mapHealthRow(latestHealthRow))
+      : null;
 
     res.json({
       thingName: device.thingName,
@@ -660,20 +734,26 @@ router.get('/:id/telemetry', authenticate, async (req, res, next) => {
       computedStatus,
       isOnline,
       lastSeenAt: conn.lastSeenAt,
-      lastTelemetryAt: telemetryRecords[0]?.receivedAt
-        ? new Date(telemetryRecords[0].receivedAt).toISOString()
+      lastTelemetryAt: resolvedLatestTele?.receivedAt
+        ? new Date(resolvedLatestTele.receivedAt).toISOString()
         : ((device as any).lastTelemetryAt ? new Date((device as any).lastTelemetryAt).toISOString() : null),
       counts: {
-        all: deduplicatedPayloads.length,
-        telemetry: telemetryRecords.length,
-        manifest: manifestRecords.length,
-        healthCheck: normalizedHealthRecords.length,
+        all: totalTeleAnyCount + totalHealthCount,
+        telemetry: totalGenuineTeleCount,
+        manifest: totalManifestCount,
+        healthCheck: totalHealthCount,
+      },
+      pagination: {
+        offset,
+        limit,
+        total: tabTotal,
+        hasMore: offset + pagedPayloads.length < tabTotal,
       },
       latestTelemetry: taggedLatestTele,
       latestManifest,
-      latestHealthCheck: normalizedHealthRecords[0] || null,
-      healthChecks: normalizedHealthRecords,
-      payloads: deduplicatedPayloads,
+      latestHealthCheck,
+      healthChecks: latestHealthCheck ? [latestHealthCheck] : [],
+      payloads: pagedPayloads,
     });
   } catch (error) {
     next(error);
@@ -1133,11 +1213,12 @@ router.post(['/telemetry', '/:thingName/telemetry'], requireDeviceIngestSecret, 
     }
 
     // Trigger operational event recording and SMS alert ONLY on real monotonic barrier state telemetry
+    const skipAlerts = Boolean(raw.skipAlerts) && isDeveloperUser((req as any).user);
     if (currentState && telemetry && isMonotonicTele) {
       if (!previousState || currentState !== previousState) {
-        console.log(`⚡ [STATE DETECTED] Gate "${device.thingName}": ${previousState || 'INITIAL'} ➔ ${currentState}`);
+        console.log(`⚡ [STATE DETECTED] Gate "${device.thingName}": ${previousState || 'INITIAL'} ➔ ${currentState}${skipAlerts ? ' (alerts suppressed)' : ''}`);
 
-        if (previousState && currentState === 'OPEN' && currentState !== previousState) {
+        if (previousState && currentState === 'OPEN' && currentState !== previousState && !skipAlerts) {
           checkAndDispatchGateStateAlert({
             deviceId: device.id,
             gateId: device.gateId,
@@ -1180,7 +1261,7 @@ router.post(['/telemetry', '/:thingName/telemetry'], requireDeviceIngestSecret, 
       stateTransition: (currentState && previousState && currentState !== previousState) ? {
         from: previousState,
         to: currentState,
-        alertDispatched: currentState === 'OPEN'
+        alertDispatched: currentState === 'OPEN' && !skipAlerts
       } : null,
       device: {
         id: device.id,
@@ -1461,6 +1542,10 @@ router.post('/', authenticate, requireModule('devices'), async (req: any, res, n
         childDevice: true,
       },
     });
+
+    // Bug 3.2 fix: invalidate directory revision & cluster cache when registering/updating a device
+    await bumpDirectoryRevision(gateId ? [gateId] : [], true);
+    clusterCacheManager.invalidateAll();
 
     res.status(201).json({
       message: 'Device successfully registered in RDS device registry',

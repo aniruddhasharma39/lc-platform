@@ -7,11 +7,19 @@ Future<void> saveAndOpenFilePlatform({
   required String filename,
   required String mimeType,
 }) async {
-  final dir = await getApplicationDocumentsDirectory();
+  Directory dir;
+  try {
+    dir = await getTemporaryDirectory();
+  } catch (_) {
+    dir = await getApplicationDocumentsDirectory();
+  }
   final file = File('${dir.path}/$filename');
   await file.writeAsBytes(bytes, flush: true);
   try {
-    await OpenFilex.open(file.path);
+    await OpenFilex.open(
+      file.path,
+      type: mimeType.isNotEmpty ? mimeType : null,
+    );
   } catch (_) {}
 }
 

@@ -34,6 +34,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   List<dynamic> _gatemen = [];
   List<dynamic> _roster = [];
   List<dynamic> _myShifts = [];
+  List<dynamic> _swapRequestsIncoming = [];
 
   // Weekly Gate Roster State (LC-91 Official Chart Format)
   int? _selectedWeeklyGateId;
@@ -50,6 +51,132 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   bool _isLoading = true;
   bool _isPublishing = false;
   String _errorMessage = '';
+  String _selectedDivisionFilter = 'All Divisions';
+
+  bool get _isZonalOfficer {
+    final roleName = ((widget.user['role'] is Map ? widget.user['role']['name'] : widget.user['role']?.toString()) ?? '').toLowerCase();
+    final desig = (widget.user['designation'] ?? '').toString().toLowerCase();
+    final div = (widget.user['division'] ?? '').toString().toLowerCase();
+    return roleName.contains('general manager') ||
+        roleName.contains('chief engineer') ||
+        desig.contains('general manager') ||
+        desig.contains('chief engineer') ||
+        div == 'all divisions' ||
+        div.isEmpty;
+  }
+
+  void _onDivisionFilterChanged(String newDivision) {
+    setState(() {
+      _selectedDivisionFilter = newDivision;
+    });
+
+    if (newDivision == 'All Divisions') {
+      final stationWithGates = _stations.firstWhere(
+        (st) => (st['_count']?['gates'] ?? 0) > 0,
+        orElse: () => _stations.isNotEmpty ? _stations.first : null,
+      );
+      if (stationWithGates != null) {
+        setState(() {
+          _stationId = stationWithGates['id'] as int;
+          _stationData = stationWithGates;
+          _selectedWeeklyGateId = null;
+          _gates.clear();
+        });
+        _loadRosterData().then((_) {
+          if (_gates.isNotEmpty) {
+            _selectedWeeklyGateId = _gates[0]['id'] as int;
+            _loadWeeklyRosterData();
+          }
+        });
+      }
+      return;
+    }
+
+    final matchingStations = _stations.where((st) {
+      final d = st['division']?.toString().trim();
+      return d != null && d.toLowerCase() == newDivision.toLowerCase();
+    }).toList();
+
+    if (matchingStations.isNotEmpty) {
+      final stationWithGates = matchingStations.firstWhere(
+        (st) => (st['_count']?['gates'] ?? 0) > 0,
+        orElse: () => matchingStations.first,
+      );
+      setState(() {
+        _stationId = stationWithGates['id'] as int;
+        _stationData = stationWithGates;
+        _selectedWeeklyGateId = null;
+        _gates.clear();
+      });
+      _loadRosterData().then((_) {
+        if (_gates.isNotEmpty) {
+          _selectedWeeklyGateId = _gates[0]['id'] as int;
+          _loadWeeklyRosterData();
+        }
+      });
+    }
+  }
+
+  Widget _buildZonalDivisionSelector() {
+    final divisions = <String>['All Divisions'];
+    for (final st in _stations) {
+      final d = st['division']?.toString().trim();
+      if (d != null && d.isNotEmpty && d != 'null' && !divisions.contains(d)) {
+        divisions.add(d);
+      }
+    }
+
+    final currentDiv = divisions.contains(_selectedDivisionFilter) ? _selectedDivisionFilter : 'All Divisions';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF6FF),
+        border: Border(bottom: BorderSide(color: Colors.blue.shade200, width: 1)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.domain_rounded, size: 18, color: Color(0xFF1E40AF)),
+          const SizedBox(width: 8),
+          const Text(
+            'Division Filter:',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E40AF)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Container(
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: Colors.blue.shade300),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: currentDiv,
+                  isDense: true,
+                  isExpanded: true,
+                  style: const TextStyle(fontSize: 13, color: Color(0xFF1E293B), fontWeight: FontWeight.w600),
+                  items: divisions.map((div) {
+                    return DropdownMenuItem<String>(
+                      value: div,
+                      child: Text(div),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      _onDivisionFilterChanged(val);
+                    }
+                  },
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   bool get _isDutyStaff {
     final roleName = ((widget.user['role'] is Map ? widget.user['role']['name'] : widget.user['role']?.toString()) ?? '').toLowerCase();
@@ -173,6 +300,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
 
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
+        if (!mounted) return;
         setState(() {
           _stationData = data['station'];
           if (_stationData != null && _stationData!['id'] != null) {
@@ -197,12 +325,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
           _isLoading = false;
         });
       } else {
+        if (!mounted) return;
         setState(() {
           _errorMessage = 'Failed to load roster data (${res.statusCode})';
           _isLoading = false;
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _errorMessage = 'Network error loading roster: $e';
         _isLoading = false;
@@ -225,7 +355,323 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
           });
         }
       }
+      _loadSwapRequests();
     } catch (_) {}
+  }
+
+  Future<void> _loadSwapRequests() async {
+    try {
+      final token = await _getToken();
+      final res = await http.get(
+        Uri.parse('$baseUrl/roster/swap-requests/my'),
+        headers: {'Authorization': 'Bearer $token'},
+      );
+      if (res.statusCode == 200) {
+        final data = json.decode(res.body);
+        if (mounted) {
+          setState(() {
+            _swapRequestsIncoming = data['incoming'] ?? [];
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _respondToSwapRequest(int swapId, String action) async {
+    try {
+      final token = await _getToken();
+      final res = await http.post(
+        Uri.parse('$baseUrl/roster/swap-requests/$swapId/respond'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({'action': action}),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final msg = action == 'ACCEPT'
+            ? 'Duty swap accepted! You are now assigned to this shift.'
+            : 'Duty swap request declined.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(msg),
+            backgroundColor: action == 'ACCEPT' ? const Color(0xFF16A34A) : Colors.grey.shade700,
+          ),
+        );
+        _loadMyShifts();
+      } else {
+        final err = json.decode(res.body)['error'] ?? 'Action failed';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err), backgroundColor: Colors.red),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _cancelSwapRequest(int swapId) async {
+    try {
+      final token = await _getToken();
+      final res = await http.post(
+        Uri.parse('$baseUrl/roster/swap-requests/$swapId/cancel'),
+        headers: {'Authorization': 'Bearer $token'},
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Swap request cancelled.'), backgroundColor: Colors.orange),
+        );
+        _loadMyShifts();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _showSwapDialog(Map<String, dynamic> shift) async {
+    final gateId = shift['gateId'];
+    if (gateId == null) return;
+
+    List<dynamic> peers = [];
+    bool isLoadingPeers = true;
+    String? loadError;
+    int? selectedPeerId;
+    final reasonController = TextEditingController(text: 'Mutual Duty Exchange');
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (modalCtx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            if (isLoadingPeers && peers.isEmpty && loadError == null) {
+              _getToken().then((token) async {
+                try {
+                  final res = await http.get(
+                    Uri.parse('$baseUrl/roster/gate-peers/$gateId'),
+                    headers: {'Authorization': 'Bearer $token'},
+                  );
+                  if (res.statusCode == 200) {
+                    final data = json.decode(res.body);
+                    final peerList = data['peers'] ?? [];
+                    setModalState(() {
+                      peers = peerList;
+                      isLoadingPeers = false;
+                      if (peers.isNotEmpty) {
+                        selectedPeerId = peers[0]['id'];
+                      }
+                    });
+                  } else {
+                    setModalState(() {
+                      isLoadingPeers = false;
+                      loadError = 'Failed to load assigned gatemen (${res.statusCode})';
+                    });
+                  }
+                } catch (e) {
+                  setModalState(() {
+                    isLoadingPeers = false;
+                    loadError = 'Network error: $e';
+                  });
+                }
+              });
+            }
+
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(Icons.swap_horiz_rounded, color: Color(0xFF1D4ED8), size: 22),
+                          ),
+                          const SizedBox(width: 10),
+                          const Text(
+                            'Duty Handover / Swap',
+                            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                          ),
+                        ],
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(modalCtx),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${shift['gateNumber']} • ${shift['shiftName']}',
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Date: ${shift['date']} (${shift['startTime']} - ${shift['endTime']})',
+                          style: const TextStyle(fontSize: 12, color: Colors.black54),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Select Assigned Co-Gateman to Relieve You:',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  if (isLoadingPeers)
+                    const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+                  else if (loadError != null)
+                    Text(loadError!, style: const TextStyle(color: Colors.red, fontSize: 12))
+                  else if (peers.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFFECACA)),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.info_outline, color: Colors.red, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'No other co-gatemen are assigned to this gate. To swap duties, another gateman must be assigned to this gate.',
+                              style: TextStyle(fontSize: 12, color: Color(0xFF991B1B)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    DropdownButtonFormField<int>(
+                      value: selectedPeerId,
+                      decoration: InputDecoration(
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      ),
+                      items: peers.map<DropdownMenuItem<int>>((p) {
+                        return DropdownMenuItem<int>(
+                          value: p['id'] as int,
+                          child: Text(
+                            '${p['fullName']} (${p['employeeId']})',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setModalState(() => selectedPeerId = val);
+                        }
+                      },
+                    ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Reason for Handover:',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: reasonController,
+                    decoration: InputDecoration(
+                      hintText: 'e.g. Urgent personal work, Family emergency',
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0D47A1),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: peers.isEmpty || selectedPeerId == null
+                          ? null
+                          : () async {
+                              final token = await _getToken();
+                              try {
+                                final res = await http.post(
+                                  Uri.parse('$baseUrl/roster/swap-request'),
+                                  headers: {
+                                    'Authorization': 'Bearer $token',
+                                    'Content-Type': 'application/json',
+                                  },
+                                  body: json.encode({
+                                    'rosterId': shift['id'],
+                                    'receiverId': selectedPeerId,
+                                    'reason': reasonController.text.trim(),
+                                    'targetDate': shift['date'],
+                                  }),
+                                );
+                                if (!mounted) return;
+                                Navigator.pop(modalCtx);
+                                if (res.statusCode == 200) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Duty swap request sent! Once accepted, it takes effect immediately.'),
+                                      backgroundColor: Color(0xFF16A34A),
+                                    ),
+                                  );
+                                  _loadMyShifts();
+                                } else {
+                                  final err = json.decode(res.body)['error'] ?? 'Failed to send swap request';
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(err), backgroundColor: Colors.red),
+                                  );
+                                }
+                              } catch (e) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+                                  );
+                                }
+                              }
+                            },
+                      child: const Text('Send Swap Request', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _pickDate() async {
@@ -331,6 +777,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     if (_stations.isEmpty) return;
     String searchQuery = '';
 
+    final divisions = <String>['All Divisions'];
+    for (final st in _stations) {
+      final d = st['division']?.toString().trim();
+      if (d != null && d.isNotEmpty && d != 'null' && !divisions.contains(d)) {
+        divisions.add(d);
+      }
+    }
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -342,6 +796,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             final filteredStations = _stations.where((st) {
               final gatesCount = st['_count']?['gates'] ?? 0;
               if (gatesCount <= 0) return false;
+              if (_isZonalOfficer && _selectedDivisionFilter != 'All Divisions') {
+                final d = st['division']?.toString().trim();
+                if (d == null || d.toLowerCase() != _selectedDivisionFilter.toLowerCase()) {
+                  return false;
+                }
+              }
               final q = searchQuery.trim().toLowerCase();
               if (q.isEmpty) return true;
               final name = (st['name'] ?? '').toString().toLowerCase();
@@ -379,6 +839,54 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                       style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                     ),
                     const SizedBox(height: 12),
+                    if (_isZonalOfficer && divisions.length > 1) ...[
+                      Row(
+                        children: [
+                          const Icon(Icons.domain_rounded, size: 16, color: Color(0xFF1E40AF)),
+                          const SizedBox(width: 6),
+                          const Text(
+                            'Division:',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Container(
+                              height: 34,
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF1F5F9),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.blue.shade200),
+                              ),
+                              child: DropdownButtonHideUnderline(
+                                child: DropdownButton<String>(
+                                  value: divisions.contains(_selectedDivisionFilter) ? _selectedDivisionFilter : 'All Divisions',
+                                  isDense: true,
+                                  isExpanded: true,
+                                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF1E293B), fontWeight: FontWeight.w600),
+                                  items: divisions.map((div) {
+                                    return DropdownMenuItem<String>(
+                                      value: div,
+                                      child: Text(div),
+                                    );
+                                  }).toList(),
+                                  onChanged: (val) {
+                                    if (val == null) return;
+                                    setSheetState(() {
+                                      _selectedDivisionFilter = val;
+                                    });
+                                    setState(() {
+                                      _selectedDivisionFilter = val;
+                                    });
+                                  },
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     TextField(
                       decoration: InputDecoration(
                         hintText: 'Search station by name or code...',
@@ -852,14 +1360,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       } else {
         if (mounted) {
           AppFeedback.showError(context, 'Failed to update shift schedule.');
+          setState(() => _isLoading = false);
         }
-        setState(() => _isLoading = false);
       }
     } catch (e) {
       if (mounted) {
         AppFeedback.showError(context, 'Error saving shifts: $e');
+        setState(() => _isLoading = false);
       }
-      setState(() => _isLoading = false);
     }
   }
 
@@ -1316,15 +1824,74 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     );
   }
 
-  Future<void> _executePublishWeekly({required String mode}) async {
-    if (_selectedWeeklyGateId == null || _weeklyRosterData == null) return;
+  Map<String, String> _resolveShiftTimingFromCode(String code, [List<dynamic>? customTimings]) {
+    if (code == 'W/R') return {'startTime': '00:00', 'endTime': '00:00', 'shiftName': 'Weekly Rest (W/R)'};
+    if (code == 'N/R') return {'startTime': '00:00', 'endTime': '00:00', 'shiftName': 'Night Rest (N/R)'};
+    if (code == '-') return {'startTime': '00:00', 'endTime': '00:00', 'shiftName': 'Off / Not Assigned'};
 
-    final days = (_weeklyRosterData!['days'] as List?) ?? [];
-    final matrix = (_weeklyRosterData!['matrix'] as List?) ?? [];
+    final sources = [...?(customTimings), ..._shifts];
+    for (final s in sources) {
+      if (s is! Map) continue;
+      final start = (s['startTime'] ?? '').toString();
+      final end = (s['endTime'] ?? '').toString();
+      final sCode = (s['code'] ?? '').toString();
+      if (start.isEmpty || end.isEmpty) continue;
+      final sStartHr = start.split(':').first.padLeft(2, '0');
+      final sEndHr = (end == '24:00' ? '24' : end.split(':').first).padLeft(2, '0');
+      if (code == sCode || code == '$sStartHr-$sEndHr' || code == '${start.split(':').first}-${end.split(':').first}' || code == '$start-$end') {
+        return {
+          'startTime': start,
+          'endTime': end,
+          'shiftName': (s['name'] ?? 'Shift ($start - $end)').toString(),
+        };
+      }
+    }
+
+    const known = {
+      '06-14': {'startTime': '06:00', 'endTime': '14:00', 'shiftName': 'Morning Shift (06:00 - 14:00)'},
+      '14-22': {'startTime': '14:00', 'endTime': '22:00', 'shiftName': 'Evening Shift (14:00 - 22:00)'},
+      '22-06': {'startTime': '22:00', 'endTime': '06:00', 'shiftName': 'Night Shift (22:00 - 06:00)'},
+      '08-20': {'startTime': '08:00', 'endTime': '20:00', 'shiftName': 'Day Shift (08:00 - 20:00)'},
+      '20-08': {'startTime': '20:00', 'endTime': '08:00', 'shiftName': 'Night Shift (20:00 - 08:00)'},
+      '07-19': {'startTime': '07:00', 'endTime': '19:00', 'shiftName': 'Day Shift (07:00 - 19:00)'},
+      '19-24': {'startTime': '19:00', 'endTime': '24:00', 'shiftName': 'Evening Shift (19:00 - 24:00)'},
+      '00-07': {'startTime': '00:00', 'endTime': '07:00', 'shiftName': 'Night Shift (00:00 - 07:00)'},
+      '09-17': {'startTime': '09:00', 'endTime': '17:00', 'shiftName': 'General Shift (09:00 - 17:00)'},
+    };
+    if (known.containsKey(code)) return Map<String, String>.from(known[code]!);
+
+    final m = RegExp(r'^(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?$').firstMatch(code);
+    if (m != null) {
+      final p0 = m.group(1)!.padLeft(2, '0');
+      final m0 = m.group(2) ?? '00';
+      final p1 = m.group(3)!.padLeft(2, '0');
+      final m1 = m.group(4) ?? '00';
+      final start = '$p0:$m0';
+      final end = p1 == '24' ? '24:00' : '$p1:$m1';
+      return {'startTime': start, 'endTime': end, 'shiftName': 'Shift ($start - $end)'};
+    }
+
+    return {'startTime': '08:00', 'endTime': '20:00', 'shiftName': 'Shift $code'};
+  }
+
+  Future<void> _executePublishWeekly({
+    required String mode,
+    bool overwriteConfirmed = false,
+    List<Map<String, dynamic>>? overrideAssignments,
+    List<String>? overrideTargetDates,
+    int? overrideGateId,
+    String? overrideWeekStartDate,
+  }) async {
+    final targetGateId = overrideGateId ?? _selectedWeeklyGateId;
+    if (targetGateId == null || (overrideAssignments == null && _weeklyRosterData == null)) return;
 
     final assignments = <Map<String, dynamic>>[];
 
-    if (mode != 'RESET') {
+    if (overrideAssignments != null) {
+      assignments.addAll(overrideAssignments);
+    } else if (mode != 'RESET') {
+      final days = (_weeklyRosterData!['days'] as List?) ?? [];
+      final matrix = (_weeklyRosterData!['matrix'] as List?) ?? [];
       for (final staff in matrix) {
         final uid = staff['userId'];
         for (final d in days) {
@@ -1337,6 +1904,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
           bool isSplit = false;
           String? secStart;
           String? secEnd;
+          String? shiftName;
 
           if (code == 'W/R' || code == 'N/R' || code == '-') {
             startTime = '00:00';
@@ -1348,33 +1916,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             secStart = '19:00';
             secEnd = '24:00';
           } else {
-            final matchedShift = _shifts.firstWhere((s) {
-              final start = (s['startTime'] ?? '').toString();
-              final end = (s['endTime'] ?? '').toString();
-              final sStartHr = start.split(':').first.padLeft(2, '0');
-              final sEndHr = (end == '24:00' ? '24' : end.split(':').first).padLeft(2, '0');
-              return code == '$sStartHr-$sEndHr' || code == '${start.split(':').first}-${end.split(':').first}';
-            }, orElse: () => null);
-
-            if (matchedShift != null) {
-              startTime = matchedShift['startTime'] ?? '08:00';
-              endTime = matchedShift['endTime'] ?? '20:00';
-            } else if (code == '07-19') {
-              startTime = '07:00';
-              endTime = '19:00';
-            } else if (code == '19-24') {
-              startTime = '19:00';
-              endTime = '24:00';
-            } else if (code == '00-07') {
-              startTime = '00:00';
-              endTime = '07:00';
-            } else if (code.contains('-')) {
-              final parts = code.split('-');
-              final p0 = parts[0].trim().padLeft(2, '0');
-              final p1 = parts[1].trim().padLeft(2, '0');
-              startTime = '$p0:00';
-              endTime = p1 == '24' ? '24:00' : '$p1:00';
-            }
+            final resolved = _resolveShiftTimingFromCode(code);
+            startTime = resolved['startTime']!;
+            endTime = resolved['endTime']!;
+            shiftName = resolved['shiftName'];
           }
 
           assignments.add({
@@ -1383,6 +1928,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             'date': dateStr,
             'dayOfWeek': dayOfWeek,
             'shiftCode': code,
+            if (shiftName != null) 'shiftName': shiftName,
             'startTime': startTime,
             'endTime': endTime,
             'isSplitShift': isSplit,
@@ -1397,9 +1943,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     try {
       final token = await _getToken();
       final body = {
-        'gateId': _selectedWeeklyGateId,
-        'weekStartDate': _weeklyRosterData?['weekStartDate'] ?? _formatDate(_weeklyStartDate),
+        'gateId': targetGateId,
+        'weekStartDate': overrideWeekStartDate ?? _weeklyRosterData?['weekStartDate'] ?? _formatDate(_weeklyStartDate),
         'mode': mode,
+        'overwriteConfirmed': overwriteConfirmed,
+        if (overrideTargetDates != null && overrideTargetDates.isNotEmpty) 'targetDates': overrideTargetDates,
         if (mode != 'RESET') 'assignments': assignments,
       };
 
@@ -1409,13 +1957,84 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         body: json.encode(body),
       );
 
+      if (res.statusCode == 409) {
+        // Question 1 (Option A): Overwrite Confirmation Dialog
+        final conflictData = json.decode(res.body);
+        final promptMsg = conflictData['message'] ??
+            'Existing shifts found for these dates. Overwrite and update with the newly scanned chart?';
+
+        if (!mounted) return;
+        final shouldOverwrite = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogCtx) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 26),
+                SizedBox(width: 10),
+                Text('Existing Shifts Found', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(promptMsg, style: const TextStyle(fontSize: 13.5, color: Color(0xFF1E293B))),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFFDE68A)),
+                  ),
+                  child: const Text(
+                    'Overwriting will replace previously saved shift allocations with the newly reviewed roster schedule.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF92400E)),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx, false),
+                child: const Text('Cancel / Keep Old', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFD97706),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                icon: const Icon(Icons.sync_rounded, size: 16),
+                onPressed: () => Navigator.pop(dialogCtx, true),
+                label: const Text('Overwrite & Update', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        );
+
+        if (shouldOverwrite == true) {
+          await _executePublishWeekly(
+            mode: mode,
+            overwriteConfirmed: true,
+            overrideAssignments: overrideAssignments,
+            overrideTargetDates: overrideTargetDates,
+            overrideGateId: overrideGateId,
+            overrideWeekStartDate: overrideWeekStartDate,
+          );
+        }
+        return;
+      }
+
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final data = json.decode(res.body);
         final msg = data['message'] ?? 'Roster changes published successfully!';
         if (mounted) {
           AppFeedback.showSuccess(context, msg);
         }
-        await _loadWeeklyRosterData();
+        await _loadWeeklyRosterData(gateId: targetGateId);
       } else {
         final err = json.decode(res.body)['error'] ?? 'Failed to publish weekly roster.';
         if (mounted) AppFeedback.showError(context, err);
@@ -1428,89 +2047,157 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   }
 
   Future<void> _openRosterScanPicker() async {
+    String selectedPeriod = 'AUTO';
+    String selectedRegime = 'AUTO';
+
+    final periods = [
+      {'id': 'AUTO', 'label': 'Auto-Detect'},
+      {'id': 'DAILY', 'label': 'Daily (1 Day)'},
+      {'id': 'WEEKLY', 'label': 'Weekly (7 Days)'},
+      {'id': 'MONTHLY', 'label': 'Monthly (30/31 Days)'},
+      {'id': 'YEARLY_CYCLICAL', 'label': 'Yearly Cyclical'},
+    ];
+
+    final regimes = [
+      {'id': 'AUTO', 'label': 'Auto-Detect'},
+      {'id': '8_HOUR_3_SHIFT', 'label': '3-Shift (8hr)'},
+      {'id': '12_HOUR_2_SHIFT', 'label': '2-Shift (12hr)'},
+    ];
+
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
       builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+        return StatefulBuilder(
+          builder: (modalCtx, setModalState) {
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Icon(Icons.document_scanner_rounded, color: Color(0xFF10B981), size: 22),
-                    ),
-                    const SizedBox(width: 10),
-                    const Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    Row(
                       children: [
-                        Text(
-                          'Scan Physical Roster Sheet',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF0F172A)),
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.document_scanner_rounded, color: Color(0xFF10B981), size: 22),
                         ),
-                        Text(
-                          'Google Gemini 3.5 Flash Vision OCR',
-                          style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                        const SizedBox(width: 10),
+                        const Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Scan Physical Roster Sheet',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF0F172A)),
+                            ),
+                            Text(
+                              'Multi-Period & Multi-Zone Roster Vision Scanner',
+                              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                            ),
+                          ],
                         ),
                       ],
                     ),
+                    const SizedBox(height: 14),
+
+                    // Quick Filter Chips (Question 2: Option A)
+                    const Text('Roster Period Horizon:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
+                    const SizedBox(height: 6),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: periods.map((p) {
+                          final isSel = selectedPeriod == p['id'];
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(p['label']!, style: TextStyle(fontSize: 11, fontWeight: isSel ? FontWeight.bold : FontWeight.normal)),
+                              selected: isSel,
+                              selectedColor: const Color(0xFF10B981).withValues(alpha: 0.2),
+                              labelStyle: TextStyle(color: isSel ? const Color(0xFF047857) : const Color(0xFF334155)),
+                              onSelected: (_) => setModalState(() => selectedPeriod = p['id']!),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+
+                    const Text('Shift Regime:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
+                    const SizedBox(height: 6),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: regimes.map((r) {
+                          final isSel = selectedRegime == r['id'];
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(r['label']!, style: TextStyle(fontSize: 11, fontWeight: isSel ? FontWeight.bold : FontWeight.normal)),
+                              selected: isSel,
+                              selectedColor: AppColors.primary.withValues(alpha: 0.15),
+                              labelStyle: TextStyle(color: isSel ? AppColors.primary : const Color(0xFF334155)),
+                              onSelected: (_) => setModalState(() => selectedRegime = r['id']!),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Divider(height: 1),
+
+                    ListTile(
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.camera_alt_rounded, color: AppColors.primary),
+                      ),
+                      title: const Text('Take Photo with Camera', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                      subtitle: const Text('Capture live physical duty chart or register', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                      trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFF94A3B8)),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _pickAndScanRoster(ImageSource.camera, periodType: selectedPeriod, shiftRegime: selectedRegime);
+                      },
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF8B5CF6).withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.photo_library_rounded, color: Color(0xFF8B5CF6)),
+                      ),
+                      title: const Text('Upload from Gallery / Files', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                      subtitle: const Text('Pick scanned chart or saved photo', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                      trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFF94A3B8)),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _pickAndScanRoster(ImageSource.gallery, periodType: selectedPeriod, shiftRegime: selectedRegime);
+                      },
+                    ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                ListTile(
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(Icons.camera_alt_rounded, color: AppColors.primary),
-                  ),
-                  title: const Text('Take Photo with Camera', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                  subtitle: const Text('Capture live physical duty chart or register', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-                  trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFF94A3B8)),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _pickAndScanRoster(ImageSource.camera);
-                  },
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF8B5CF6).withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(Icons.photo_library_rounded, color: Color(0xFF8B5CF6)),
-                  ),
-                  title: const Text('Upload from Gallery / Files', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                  subtitle: const Text('Pick scanned chart or saved photo', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-                  trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFF94A3B8)),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _pickAndScanRoster(ImageSource.gallery);
-                  },
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
   }
 
-  Future<void> _pickAndScanRoster(ImageSource source) async {
+  Future<void> _pickAndScanRoster(ImageSource source, {String periodType = 'AUTO', String shiftRegime = 'AUTO'}) async {
     try {
       final picked = await _imagePicker.pickImage(source: source, imageQuality: 90);
       if (picked == null || !mounted) return;
@@ -1544,7 +2231,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Gemini AI reading gate, shifts & staff allocations...',
+                        'Scanning duty chart, shifts & staff allocations...',
                         style: TextStyle(fontSize: 11.5, color: Colors.grey),
                       ),
                     ],
@@ -1568,6 +2255,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         request.fields['stationId'] = _stationId.toString();
       }
       request.fields['weekStartDate'] = _formatDate(_weeklyStartDate);
+      request.fields['periodType'] = periodType;
+      request.fields['shiftRegime'] = shiftRegime;
       final ext = imageFile.path.split('.').last.toLowerCase();
       final subType = (ext == 'png') ? 'png' : (ext == 'webp' ? 'webp' : 'jpeg');
       request.files.add(await http.MultipartFile.fromPath(
@@ -1628,15 +2317,31 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       _selectedWeeklyGateId = matchedGateId;
     }
 
-    final weekStartStr = reconciledData['weekStartDate'] as String?;
-    if (weekStartStr != null) {
+    final periodType = (reconciledData['periodType'] ?? 'WEEKLY').toString();
+    final weekStartStr = (reconciledData['weekStartDate'] ?? '').toString();
+    if (weekStartStr.isNotEmpty && weekStartStr != 'PERMANENT') {
       try {
         _weeklyStartDate = DateTime.parse(weekStartStr);
       } catch (_) {}
     }
 
+    final scannedTimings = (reconciledData['shiftTimings'] as List?) ?? [];
+    if (scannedTimings.isNotEmpty) {
+      _shifts = scannedTimings;
+    }
+
     final staffRows = (reconciledData['staffRows'] as List?) ?? [];
     final days = (reconciledData['days'] as List?) ?? [];
+
+    // Build full assignments list across every scanned day (Daily / Weekly / Monthly / Cyclical)
+    final scannedAssignments = <Map<String, dynamic>>[];
+    final scannedTargetDates = <String>[];
+    for (final d in days) {
+      final dateStr = (d is Map ? (d['date'] ?? '') : '').toString();
+      if (dateStr.isNotEmpty && dateStr != 'PERMANENT' && !scannedTargetDates.contains(dateStr)) {
+        scannedTargetDates.add(dateStr);
+      }
+    }
 
     // Ensure current matrix list exists
     final currentMatrix = List<Map<String, dynamic>>.from(
@@ -1651,24 +2356,48 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       final uidStr = userId.toString();
       final schedule = (row['schedule'] as Map<String, dynamic>?) ?? {};
 
-      // 1. Populate _weeklyDraft for all 7 days
+      // 1. Populate _weeklyDraft for weekly matrix preview
       schedule.forEach((day, code) {
         _weeklyDraft['${uidStr}_$day'] = code.toString();
       });
 
-      // 2. Ensure user is in matrix rows
-      final existingIdx = currentMatrix.indexWhere((m) => m['userId'] == userId);
+      // 2. Build publishable assignments + UI matrix cells with exact shift times
       final userScheduleMap = <String, dynamic>{};
       for (final d in days) {
-        final dayName = d['dayOfWeek'] ?? '';
-        final code = schedule[dayName] ?? '-';
-        userScheduleMap[dayName] = {
+        final dayName = (d['dayOfWeek'] ?? '').toString();
+        final dateStr = (d['date'] ?? '').toString();
+        final code = (dateStr.isNotEmpty && dateStr != 'PERMANENT'
+            ? schedule[dateStr]
+            : null) ?? schedule[dayName] ?? '-';
+        final resolved = _resolveShiftTimingFromCode(code, scannedTimings);
+
+        scannedAssignments.add({
+          'gatemanId': userId,
+          'gatemanUserId': userId,
+          'date': dateStr.isNotEmpty ? dateStr : 'PERMANENT',
+          'dayOfWeek': dayName,
           'shiftCode': code,
-          'date': d['date'],
-          'isOverride': true,
-        };
+          'shiftName': resolved['shiftName'],
+          'startTime': resolved['startTime'],
+          'endTime': resolved['endTime'],
+          'isSplitShift': code.contains(',') || code.contains('&'),
+          'secondaryStart': (code.contains(',') || code.contains('&')) ? '19:00' : null,
+          'secondaryEnd': (code.contains(',') || code.contains('&')) ? '24:00' : null,
+        });
+
+        if (dayName.isNotEmpty) {
+          userScheduleMap[dayName] = {
+            'shiftCode': code,
+            'shiftName': resolved['shiftName'],
+            'startTime': resolved['startTime'],
+            'endTime': resolved['endTime'],
+            'date': dateStr,
+            'isOverride': periodType != 'YEARLY_CYCLICAL',
+          };
+        }
       }
 
+      final existingIdx = currentMatrix.indexWhere((m) => m['userId'] == userId);
       if (existingIdx >= 0) {
         currentMatrix[existingIdx]['schedule'] = {
           ...((currentMatrix[existingIdx]['schedule'] as Map<String, dynamic>?) ?? {}),
@@ -1690,13 +2419,22 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
 
     if (_weeklyRosterData != null) {
       _weeklyRosterData!['matrix'] = currentMatrix;
-      _weeklyRosterData!['weekStartDate'] = _formatDate(_weeklyStartDate);
+      if (weekStartStr.isNotEmpty && weekStartStr != 'PERMANENT') {
+        _weeklyRosterData!['weekStartDate'] = _formatDate(_weeklyStartDate);
+      }
     }
 
     setState(() {});
 
     if (publishNow) {
-      _executePublishWeekly(mode: 'SPECIFIC_WEEK');
+      final publishMode = periodType == 'YEARLY_CYCLICAL' ? 'PERMANENT' : 'SPECIFIC_WEEK';
+      _executePublishWeekly(
+        mode: publishMode,
+        overrideAssignments: scannedAssignments,
+        overrideTargetDates: periodType == 'YEARLY_CYCLICAL' ? null : scannedTargetDates,
+        overrideGateId: matchedGateId ?? _selectedWeeklyGateId,
+        overrideWeekStartDate: weekStartStr.isNotEmpty ? weekStartStr : _formatDate(_weeklyStartDate),
+      );
     } else {
       AppFeedback.showSuccess(
         context,
@@ -1864,7 +2602,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                           color: const Color(0xFF10B981),
                           borderRadius: BorderRadius.circular(4),
                         ),
-                        child: const Text('Gemini AI', style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w800)),
+                        child: const Text('Auto-Scan', style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w800)),
                       ),
                     ],
                   ),
@@ -2059,6 +2797,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
 
                             final cellData = (staff['schedule'] as Map<String, dynamic>?)?[dayOfWeek];
                             final isOverride = cellData?['isOverride'] == true;
+                            final resolvedTiming = _resolveShiftTimingFromCode(code);
+                            final startTime = (cellData?['startTime']?.toString().isNotEmpty == true && cellData?['shiftCode'] == code)
+                                ? cellData!['startTime'].toString()
+                                : resolvedTiming['startTime']!;
+                            final endTime = (cellData?['endTime']?.toString().isNotEmpty == true && cellData?['shiftCode'] == code)
+                                ? cellData!['endTime'].toString()
+                                : resolvedTiming['endTime']!;
+                            final showTiming = code != '-' && code != 'W/R' && code != 'N/R' && !(startTime == '00:00' && endTime == '00:00');
 
                             return DataCell(
                               InkWell(
@@ -2094,9 +2840,18 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                                           ],
                                         ],
                                       ),
+                                      if (showTiming)
+                                        Text(
+                                          '$startTime-$endTime',
+                                          style: TextStyle(
+                                            fontSize: 8.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: isOverride ? const Color(0xFF92400E) : chipColor.withValues(alpha: 0.85),
+                                          ),
+                                        ),
                                       if (isOverride)
-                                        const Text('Override', style: TextStyle(fontSize: 8.5, color: Color(0xFFD97706), fontWeight: FontWeight.bold))
-                                      else if (_canManageRoster)
+                                        const Text('Override', style: TextStyle(fontSize: 8, color: Color(0xFFD97706), fontWeight: FontWeight.bold))
+                                      else if (_canManageRoster && !showTiming)
                                         const Icon(Icons.edit_note, size: 10, color: Color(0xFF94A3B8)),
                                     ],
                                   ),
@@ -2251,21 +3006,28 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                 ],
         ),
       ),
-      body: _isDutyStaff
-          ? TabBarView(
-              controller: _tabController,
-              children: [
-                _buildMyShiftsView(),
-                _buildWeeklyRosterView(),
-              ],
-            )
-          : TabBarView(
-              controller: _tabController,
-              children: [
-                _buildWeeklyRosterView(),
-                _buildRosterChartContent(),
-              ],
-            ),
+      body: Column(
+        children: [
+          if (_isZonalOfficer) _buildZonalDivisionSelector(),
+          Expanded(
+            child: _isDutyStaff
+                ? TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildMyShiftsView(),
+                      _buildWeeklyRosterView(),
+                    ],
+                  )
+                : TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildWeeklyRosterView(),
+                      _buildRosterChartContent(),
+                    ],
+                  ),
+          ),
+        ],
+      ),
       bottomNavigationBar: _canManageRoster && !_isDutyStaff
           ? (_tabController.index == 0 ? _buildWeeklyPublishActionBar() : _buildPublishActionBar())
           : null,
@@ -2600,6 +3362,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                                     child: Text('— Unassigned / Open Slot —', style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: Colors.grey)),
                                   ),
                                   ..._gatemen.where((gm) {
+                                    // Bug 2.6 fix: always keep the currently assigned worker in items so DropdownButtonFormField never asserts
+                                    if (assignedGatemanId != null && gm['id'] == assignedGatemanId) {
+                                      return true;
+                                    }
                                     // If gateman has assignedGates, check if they are assigned to this gate
                                     final rawAssignedGates = gm['assignedGates'];
                                     if (rawAssignedGates is List && rawAssignedGates.isNotEmpty) {
@@ -2692,8 +3458,141 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     );
   }
 
+  Widget _buildIncomingSwapCard(Map<String, dynamic> swap) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFDE68A), width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF59E0B),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Icon(Icons.swap_horiz_rounded, color: Colors.white, size: 18),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Incoming Duty Swap Request',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF92400E)),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF3C7),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFFCD34D)),
+                ),
+                child: const Text(
+                  'ACTION REQUIRED',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 10, color: Color(0xFFB45309)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '${swap['requester']?['fullName'] ?? 'A co-gateman'} requested you to take over their duty:',
+            style: const TextStyle(fontSize: 13, color: Color(0xFF1E293B)),
+          ),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFF1F5F9)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Gate: ${swap['gate']?['lcNumber'] ?? 'LC Gate'}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0D47A1)),
+                    ),
+                    Text(
+                      swap['date'] ?? '',
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  swap['shiftName'] ?? 'Scheduled Shift',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+                if (swap['reason'] != null && swap['reason'].toString().isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Reason: "${swap['reason']}"',
+                    style: const TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: Colors.black54),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.check, size: 16),
+                  label: const Text('Accept Duty', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF16A34A),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                  onPressed: () => _respondToSwapRequest(swap['id'], 'ACCEPT'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.close, size: 16),
+                  label: const Text('Decline', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFDC2626),
+                    side: const BorderSide(color: Color(0xFFFCA5A5)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                  onPressed: () => _respondToSwapRequest(swap['id'], 'DECLINE'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMyShiftsView() {
-    if (_myShifts.isEmpty) {
+    final pendingIncoming = _swapRequestsIncoming.where((r) => r['status'] == 'PENDING').toList();
+
+    if (_myShifts.isEmpty && pendingIncoming.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -2721,59 +3620,163 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       );
     }
 
-    return ListView.builder(
+    return ListView(
       padding: const EdgeInsets.all(14),
-      itemCount: _myShifts.length,
-      itemBuilder: (ctx, idx) {
-        final shift = _myShifts[idx];
-        return Card(
-          elevation: 1.5,
-          margin: const EdgeInsets.only(bottom: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
+      children: [
+        // 1. Pending incoming swap requests
+        if (pendingIncoming.isNotEmpty) ...[
+          ...pendingIncoming.map((swap) => _buildIncomingSwapCard(swap)),
+          const SizedBox(height: 8),
+        ],
+
+        // 2. Scheduled Duties List
+        ..._myShifts.map((shift) {
+          final isSwappedAway = shift['isSwappedAway'] == true;
+          final isSwappedToMe = shift['isSwappedToMe'] == true;
+          final pendingSwap = shift['pendingSwap'];
+
+          return Card(
+            elevation: 1.5,
+            margin: const EdgeInsets.only(bottom: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: isSwappedToMe ? const Color(0xFF16A34A) : AppColors.primary,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          shift['gateNumber'] ?? 'LC Gate',
+                          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      Text(
+                        shift['date'] ?? '',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0F172A)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${shift['shiftName']} (${shift['startTime']} - ${shift['endTime']})',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF1E3A8A)),
+                  ),
+                  if (shift['locationName'] != null && shift['locationName'].toString().isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text('Location: ${shift['locationName']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                  ],
+
+                  // Reliever / Swap Status Banner
+                  if (isSwappedAway) ...[
+                    const SizedBox(height: 10),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(color: AppColors.primary, borderRadius: BorderRadius.circular(6)),
-                      child: Text(
-                        shift['gateNumber'] ?? 'LC Gate',
-                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFFDE68A)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.check_circle_outline, color: Color(0xFFB45309), size: 16),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Handed over to ${shift['activeGateman']?['fullName'] ?? 'Co-Gateman'}',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    Text(
-                      shift['date'] ?? '',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0F172A)),
+                  ] else if (isSwappedToMe) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFBBF7D0)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.verified_outlined, color: Color(0xFF15803D), size: 16),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Reliever Duty (Covering for ${shift['originalGateman']?['fullName'] ?? 'Co-Gateman'})',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF15803D)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ] else if (pendingSwap != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF7ED),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFFFEDD5)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.hourglass_top_rounded, color: Color(0xFFC2410C), size: 16),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Swap Pending: Sent to ${pendingSwap['receiverName']}',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFC2410C)),
+                            ),
+                          ),
+                          GestureDetector(
+                            onTap: () => _cancelSwapRequest(pendingSwap['id']),
+                            child: const Text(
+                              'Cancel',
+                              style: TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold, decoration: TextDecoration.underline),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '${shift['shiftName']} (${shift['startTime']} - ${shift['endTime']})',
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF1E3A8A)),
-                ),
-                if (shift['locationName'] != null && shift['locationName'].toString().isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text('Location: ${shift['locationName']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+
+                  const Divider(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Station: ${shift['stationName'] ?? 'Station'}', style: const TextStyle(fontSize: 11.5, color: Colors.grey)),
+                      if (!isSwappedAway && pendingSwap == null)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.swap_horiz_rounded, size: 14),
+                          label: const Text('Handover Shift', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF0D47A1),
+                            side: const BorderSide(color: Color(0xFF90CAF9)),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () => _showSwapDialog(shift),
+                        )
+                      else
+                        Text('By: ${shift['assignedBy'] ?? 'Restkeeper'}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF0369A1))),
+                    ],
+                  ),
                 ],
-                const Divider(height: 18),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Station: ${shift['stationName'] ?? 'Station'}', style: const TextStyle(fontSize: 11.5, color: Colors.grey)),
-                    Text('By: ${shift['assignedBy'] ?? 'Restkeeper'}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF0369A1))),
-                  ],
-                ),
-              ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        }),
+      ],
     );
   }
 }

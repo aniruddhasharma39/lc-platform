@@ -230,7 +230,9 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
   void _applyDatePreset(String preset) {
     setState(() {
       _activePreset = preset;
-      final now = DateTime.now();
+      // Bug 1.3 fix: compute IST "now" so midnight 00:00–05:29 IST doesn't use yesterday's date
+      final nowUtc = DateTime.now().toUtc();
+      final now = nowUtc.add(const Duration(hours: 5, minutes: 30));
       if (preset == 'today') {
         _dateRange = DateTimeRange(start: now, end: now);
       } else if (preset == 'yesterday') {
@@ -281,7 +283,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     setState(() => _isLoadingDeviceMapping = true);
     try {
       final uri = Uri.parse('$baseUrl/reports/device-mapping');
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _deviceMappingData = json.decode(res.body);
@@ -315,7 +317,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       final res = await http.get(uri, headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $_token',
-      }).timeout(const Duration(seconds: 15));
+      }).timeout(const Duration(seconds: 35));
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _countAnalytics = json.decode(res.body);
@@ -346,7 +348,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       final res = await http.get(uri, headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $_token',
-      }).timeout(const Duration(seconds: 15));
+      }).timeout(const Duration(seconds: 35));
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _holisticAnalytics = json.decode(res.body);
@@ -383,7 +385,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       }
 
       final uri = Uri.parse('$baseUrl/reports/cycle-analytics').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: _headers);
+      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 90));
 
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -620,7 +622,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         headers['If-None-Match'] = etagToSend;
       }
 
-      final res = await http.get(uri, headers: headers);
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 35));
 
       if (res.statusCode == 304 && cached != null) {
         await ReportsCacheService.instance.touchVerified(_userId, params, newEtag: res.headers['etag']);
@@ -710,7 +712,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         if (_searchQuery.trim().isNotEmpty) queryParams['search'] = _searchQuery.trim();
 
         final uri = Uri.parse('$baseUrl/reports/records/changes').replace(queryParameters: queryParams);
-        final res = await http.get(uri, headers: _headers);
+        final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 90));
 
         if (res.statusCode != 200) {
           if (mounted) setState(() => _syncStatus = 'outdated');
@@ -1094,7 +1096,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       if (_searchQuery.trim().isNotEmpty) queryParams['search'] = _searchQuery.trim();
 
       final uri = Uri.parse('$baseUrl/reports/export').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: _headers);
+      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 90));
 
       progressTimer.cancel();
 
@@ -3476,11 +3478,13 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         'startDate': start,
         'endDate': end,
       };
-      if (_selectedGateIds.length == 1) {
-        queryParams['gateId'] = _selectedGateIds.first.toString();
+      if (_selectedGateIds.isNotEmpty) {
+        queryParams['gateIds'] = _selectedGateIds.join(',');
+      } else if (_isDeveloper) {
+        queryParams['gateIds'] = 'all';
       }
       final uri = Uri.parse('$baseUrl/reports/attendance').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _attendanceData = json.decode(res.body);
@@ -3504,11 +3508,13 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         'startDate': start,
         'endDate': end,
       };
-      if (_selectedGateIds.length == 1) {
-        queryParams['gateId'] = _selectedGateIds.first.toString();
+      if (_selectedGateIds.isNotEmpty) {
+        queryParams['gateIds'] = _selectedGateIds.join(',');
+      } else if (_isDeveloper) {
+        queryParams['gateIds'] = 'all';
       }
       final uri = Uri.parse('$baseUrl/reports/attendance-exceptions').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _attendanceExceptionsData = json.decode(res.body);

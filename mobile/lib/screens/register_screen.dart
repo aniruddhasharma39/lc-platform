@@ -71,12 +71,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _isSubmitting = false;
   String _error = '';
   bool _success = false;
+  String _liveFormId = '1';
 
   @override
   void initState() {
     super.initState();
     _mobileCtrl.addListener(_onMobileChanged);
     _fetchHierarchy();
+    _fetchLiveForm();
+  }
+
+  Future<void> _fetchLiveForm() async {
+    try {
+      final res = await http.get(Uri.parse('$baseUrl/auth/registration-form'));
+      if (res.statusCode == 200) {
+        final data = json.decode(res.body);
+        if (data is Map && data['id'] != null && mounted) {
+          setState(() => _liveFormId = data['id'].toString());
+        }
+      }
+    } catch (_) {}
   }
 
   void _onMobileChanged() {
@@ -221,6 +235,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
     } catch (_) {
       return null;
     }
+  }
+
+  bool get _isZonalLevel {
+    final level = _currentDesigObj?['level'];
+    return level == 'ZONAL';
   }
 
   bool get _isStationLevel {
@@ -636,7 +655,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       return;
     }
 
-    if (_selectedZone == null || _selectedDivision == null) {
+    if (_selectedZone == null || (!_isZonalLevel && _selectedDivision == null)) {
       AppFeedback.showWarning(context, 'Please select Railway Zone and Division.');
       return;
     }
@@ -701,7 +720,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         'department': _selectedDepartment,
         'designation': _selectedDesignation,
         'zone': _selectedZone,
-        'division': _selectedDivision,
+        'division': _isZonalLevel ? (_selectedDivision ?? 'All Divisions') : _selectedDivision,
         'stationId': primaryStationId,
         'stationIds': effectiveStationIds,
         'gateIds': _selectedGateIds.toList(),
@@ -718,10 +737,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
       request.fields['department'] = _selectedDepartment;
       if (_selectedDesignation != null) request.fields['designation'] = _selectedDesignation!;
       if (_selectedZone != null) request.fields['zone'] = _selectedZone!;
-      if (_selectedDivision != null) request.fields['division'] = _selectedDivision!;
+      request.fields['division'] = _isZonalLevel ? (_selectedDivision ?? 'All Divisions') : (_selectedDivision ?? '');
       if (primaryStationId != null) request.fields['stationId'] = primaryStationId.toString();
       request.fields['declarationConfirmed'] = 'true';
-      request.fields['formId'] = '1';
+      request.fields['formId'] = _liveFormId;
 
       if (_pmeDate != null) {
         request.fields['pmeDate'] = _formatDate(_pmeDate!);
@@ -1210,6 +1229,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                       final divs = (zObj?['divisions'] as List?) ?? [];
                                       _selectedDivision = divs.isNotEmpty ? divs[0]['name'] : null;
                                       _selectedStationId = null;
+                                      _selectedStationIds.clear();
                                       _selectedGateIds.clear();
                                     });
                                   }
@@ -1228,6 +1248,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                     setState(() {
                                       _selectedDivision = val;
                                       _selectedStationId = null;
+                                      _selectedStationIds.clear();
                                       _selectedGateIds.clear();
                                     });
                                   }
@@ -1272,6 +1293,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                       _selectedDepartment = val;
                                       final desigs = _availableDesignations;
                                       _selectedDesignation = desigs.isNotEmpty ? desigs[0]['name'] : null;
+                                      _selectedStationId = null;
+                                      _selectedStationIds.clear();
                                       _selectedGateIds.clear();
                                     });
                                   }
@@ -1296,6 +1319,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                   if (val != null) {
                                     setState(() {
                                       _selectedDesignation = val;
+                                      _selectedStationId = null;
+                                      _selectedStationIds.clear();
                                       _selectedGateIds.clear();
                                     });
                                   }
@@ -1415,7 +1440,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                   Wrap(
                                     spacing: 6,
                                     runSpacing: 4,
-                                    children: _availableStations.map((s) {
+                                    children: _availableStations
+                                        .where((s) => s is Map && s['id'] is int)
+                                        .map((s) {
                                       final sId = s['id'] as int;
                                       final sName = s['name'].toString();
                                       final sCode = s['code']?.toString() ?? '';
@@ -1434,7 +1461,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                               _selectedStationIds.remove(sId);
                                               _selectedStationId = _selectedStationIds.isNotEmpty ? _selectedStationIds.first : null;
                                             }
-                                            final validGates = _availableGates.map((g) => g['id'] as int).toSet();
+                                            final validGates = _availableGates.map((g) => g['id']).whereType<int>().toSet();
                                             _selectedGateIds.removeWhere((id) => !validGates.contains(id));
                                           });
                                         },

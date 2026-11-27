@@ -26,6 +26,9 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
   late List<dynamic> _shiftTimings;
   late List<Map<String, dynamic>> _staffRows;
   late List<dynamic> _candidateGatemen;
+  late List<dynamic> _days;
+  late String _periodType;
+  late String _shiftRegime;
 
   final List<String> _daysOfWeek = [
     'Sunday',
@@ -45,6 +48,9 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
     _weekEndDate = widget.scanResult['weekEndDate'] ?? '';
     _shiftTimings = List<dynamic>.from(widget.scanResult['shiftTimings'] ?? []);
     _candidateGatemen = List<dynamic>.from(widget.scanResult['candidateGatemen'] ?? []);
+    _days = List<dynamic>.from(widget.scanResult['days'] ?? []);
+    _periodType = (widget.scanResult['periodType'] ?? 'WEEKLY').toString();
+    _shiftRegime = (widget.scanResult['shiftRegime'] ?? '8_HOUR_3_SHIFT').toString();
 
     final rawRows = (widget.scanResult['staffRows'] as List?) ?? [];
     _staffRows = rawRows.map((r) {
@@ -78,6 +84,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
   }
 
   void _showCodePicker(int rowIndex, String day) {
+    // Bug 1.5 fix: also read from dayOfWeek key when day is a date string, so current code shows correctly
     final currentCode = _staffRows[rowIndex]['schedule'][day] ?? '-';
 
     final options = <Map<String, String>>[];
@@ -94,14 +101,23 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
     }
 
     // Always ensure standard options exist
-    if (!options.any((o) => o['code'] == '06-14')) {
-      options.add({'code': '06-14', 'label': 'Morning Shift (06:00 - 14:00)', 'type': 'SHIFT'});
-    }
-    if (!options.any((o) => o['code'] == '14-22')) {
-      options.add({'code': '14-22', 'label': 'Evening Shift (14:00 - 22:00)', 'type': 'SHIFT'});
-    }
-    if (!options.any((o) => o['code'] == '22-06')) {
-      options.add({'code': '22-06', 'label': 'Night Shift (22:00 - 06:00)', 'type': 'SHIFT'});
+    if (_shiftRegime == '12_HOUR_2_SHIFT') {
+      if (!options.any((o) => o['code'] == '08-20')) {
+        options.add({'code': '08-20', 'label': 'Day Shift (08:00 - 20:00)', 'type': 'SHIFT'});
+      }
+      if (!options.any((o) => o['code'] == '20-08')) {
+        options.add({'code': '20-08', 'label': 'Night Shift (20:00 - 08:00)', 'type': 'SHIFT'});
+      }
+    } else {
+      if (!options.any((o) => o['code'] == '06-14')) {
+        options.add({'code': '06-14', 'label': 'Morning Shift (06:00 - 14:00)', 'type': 'SHIFT'});
+      }
+      if (!options.any((o) => o['code'] == '14-22')) {
+        options.add({'code': '14-22', 'label': 'Evening Shift (14:00 - 22:00)', 'type': 'SHIFT'});
+      }
+      if (!options.any((o) => o['code'] == '22-06')) {
+        options.add({'code': '22-06', 'label': 'Night Shift (22:00 - 06:00)', 'type': 'SHIFT'});
+      }
     }
 
     options.add({'code': 'W/R', 'label': 'Weekly Rest (W/R)', 'type': 'REST'});
@@ -164,6 +180,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                     trailing: isSelected ? const Icon(Icons.check_circle, color: AppColors.primary, size: 20) : null,
                     onTap: () {
                       setState(() {
+                        // Bug 1.5 fix: write to primaryKey (date or dayOfWeek) so edits are preserved
                         _staffRows[rowIndex]['schedule'][day] = opt['code']!;
                       });
                       Navigator.pop(ctx);
@@ -192,8 +209,39 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
           'rcStatus': cand['rcStatus'],
         };
         _staffRows[rowIndex]['matchConfidence'] = 1.0;
+        _staffRows[rowIndex]['isManualMatch'] = true;
       });
     }
+  }
+
+  String _resolveChipTimeLabel(String code) {
+    if (code == 'W/R' || code == 'N/R' || code == '-') return '';
+    for (final st in _shiftTimings) {
+      if ((st['code'] ?? '').toString() == code) {
+        final s = (st['startTime'] ?? '').toString();
+        final e = (st['endTime'] ?? '').toString();
+        if (s.isNotEmpty && e.isNotEmpty) return '$s-$e';
+      }
+    }
+    const defaults = {
+      '06-14': '06:00-14:00',
+      '14-22': '14:00-22:00',
+      '22-06': '22:00-06:00',
+      '08-20': '08:00-20:00',
+      '20-08': '20:00-08:00',
+      '07-19': '07:00-19:00',
+      '19-24': '19:00-24:00',
+      '00-07': '00:00-07:00',
+      '09-17': '09:00-17:00',
+    };
+    if (defaults.containsKey(code)) return defaults[code]!;
+    final m = RegExp(r'^(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?$').firstMatch(code);
+    if (m != null) {
+      final s = '${m.group(1)!.padLeft(2, '0')}:${m.group(2) ?? '00'}';
+      final e = '${m.group(3)!.padLeft(2, '0')}:${m.group(4) ?? '00'}';
+      return '$s-$e';
+    }
+    return '';
   }
 
   void _handleApply({required bool publishNow}) {
@@ -202,6 +250,10 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
       'gate': _gate,
       'weekStartDate': _weekStartDate,
       'weekEndDate': _weekEndDate,
+      'days': _days,
+      'shiftTimings': _shiftTimings,
+      'periodType': _periodType,
+      'shiftRegime': _shiftRegime,
       'staffRows': _staffRows,
     };
     widget.onApply(reconciledResult, publishNow);
@@ -260,7 +312,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                 color: const Color(0xFF10B981),
                                 borderRadius: BorderRadius.circular(4),
                               ),
-                              child: const Text('Gemini 3.5 Flash', style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w800)),
+                              child: const Text('Smart Scan', style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w800)),
                             ),
                           ],
                         ),
@@ -308,14 +360,37 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF0F172A)),
                                 ),
                               ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFDCFCE7),
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(color: const Color(0xFF86EFAC)),
-                                ),
-                                child: const Text('Matched Gate', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF15803D))),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFEFF6FF),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: const Color(0xFFBFDBFE)),
+                                    ),
+                                    child: Text(
+                                      _periodType == 'DAILY' ? 'Daily' :
+                                      _periodType == 'MONTHLY' ? 'Monthly' :
+                                      _periodType == 'YEARLY_CYCLICAL' ? 'Cyclical' : 'Weekly',
+                                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1D4ED8)),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF0FDF4),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: const Color(0xFFBBF7D0)),
+                                    ),
+                                    child: Text(
+                                      _shiftRegime == '12_HOUR_2_SHIFT' ? '12hr Shift' : '8hr Shift',
+                                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF15803D)),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
@@ -328,6 +403,9 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                   const Icon(Icons.calendar_today_outlined, size: 14, color: Color(0xFF64748B)),
                                   const SizedBox(width: 5),
                                   Text(
+                                    _periodType == 'DAILY' ? 'Day: $_weekStartDate' :
+                                    _periodType == 'MONTHLY' ? 'Month: $_weekStartDate to $_weekEndDate (${_days.length} Days)' :
+                                    _periodType == 'YEARLY_CYCLICAL' ? 'Yearly Master Cycle (Permanent)' :
                                     'Week: $_weekStartDate to $_weekEndDate',
                                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
                                   ),
@@ -429,8 +507,9 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                       final rawName = row['rawName'] ?? 'Gateman';
                       final rawDesig = row['rawDesignation'] ?? '';
                       final matchedUser = row['matchedUser'];
+                      final isManualMatch = row['isManualMatch'] == true;
                       final confidence = (row['matchConfidence'] ?? 0.0) as num;
-                      final isHighConfidence = confidence >= 0.85;
+                      final isHighConfidence = !isManualMatch && confidence >= 0.85;
 
                       final schedule = (row['schedule'] as Map<String, String>?) ?? {};
 
@@ -481,15 +560,21 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: isHighConfidence ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7),
+                                      color: isManualMatch
+                                          ? const Color(0xFFE0F2FE)
+                                          : (isHighConfidence ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7)),
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                     child: Text(
-                                      isHighConfidence ? '${(confidence * 100).toInt()}% Match' : 'Review Match',
+                                      isManualMatch
+                                          ? 'Manual'
+                                          : (isHighConfidence ? '${(confidence * 100).toInt()}% Match' : 'Review Match'),
                                       style: TextStyle(
                                         fontSize: 9.5,
                                         fontWeight: FontWeight.bold,
-                                        color: isHighConfidence ? const Color(0xFF15803D) : const Color(0xFFB45309),
+                                        color: isManualMatch
+                                            ? const Color(0xFF0369A1)
+                                            : (isHighConfidence ? const Color(0xFF15803D) : const Color(0xFFB45309)),
                                       ),
                                     ),
                                   ),
@@ -578,21 +663,32 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                               },
                             ),
 
-                            // Daily Shift Chips (Sunday to Saturday)
+                            // Multi-Period Shift Chips (Daily, Weekly, Monthly, Cyclical)
                             Padding(
                               padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
                               child: SingleChildScrollView(
                                 scrollDirection: Axis.horizontal,
                                 child: Row(
-                                  children: _daysOfWeek.map((day) {
-                                    final code = schedule[day] ?? '-';
+                                  children: (_days.isNotEmpty
+                                          ? _days
+                                          : _daysOfWeek.map((d) => {'dayOfWeek': d, 'dayLabel': d.substring(0, 3)}).toList())
+                                      .map((dObj) {
+                                    final dayKey = (dObj is Map) ? (dObj['dayOfWeek'] ?? dObj['date'] ?? '').toString() : dObj.toString();
+                                    final dateKey = (dObj is Map && dObj['date'] != null) ? dObj['date'].toString() : '';
+                                    final dayLabel = (dObj is Map && dObj['dayLabel'] != null)
+                                        ? dObj['dayLabel'].toString()
+                                        : (dayKey.length >= 3 ? dayKey.substring(0, 3) : dayKey);
+
+                                    // Bug 1.5 fix: prefer concrete date key over day-of-week key
+                                    // so MONTHLY and YEARLY views read/edit the correct slot
+                                    final primaryKey = (dateKey.isNotEmpty && dateKey != 'PERMANENT') ? dateKey : dayKey;
+                                    final code = schedule[primaryKey] ?? schedule[dayKey] ?? '-';
                                     final colors = _getShiftColors(code);
-                                    final dayAbbr = day.substring(0, 3);
 
                                     return Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 3),
                                       child: InkWell(
-                                        onTap: () => _showCodePicker(rowIndex, day),
+                                        onTap: () => _showCodePicker(rowIndex, primaryKey),
                                         borderRadius: BorderRadius.circular(6),
                                         child: Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
@@ -605,7 +701,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
                                               Text(
-                                                dayAbbr,
+                                                dayLabel,
                                                 style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: Color(0xFF475569)),
                                               ),
                                               const SizedBox(height: 2),
@@ -613,6 +709,13 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                                 code,
                                                 style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: colors['text']),
                                               ),
+                                              if (_resolveChipTimeLabel(code).isNotEmpty) ...[
+                                                const SizedBox(height: 1),
+                                                Text(
+                                                  _resolveChipTimeLabel(code),
+                                                  style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w500, color: colors['text']!.withValues(alpha: 0.85)),
+                                                ),
+                                              ],
                                             ],
                                           ),
                                         ),

@@ -42,17 +42,24 @@ class _LiveFaceCameraScreenState extends State<LiveFaceCameraScreen> with Widget
     super.dispose();
   }
 
+  CameraDescription? _activeCamera;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final CameraController? cameraController = _controller;
-    if (cameraController == null || !cameraController.value.isInitialized) {
-      return;
-    }
 
     if (state == AppLifecycleState.inactive) {
-      cameraController.dispose();
+      if (cameraController != null) {
+        _activeCamera ??= cameraController.description;
+        if (mounted) setState(() => _isCameraInitialized = false);
+        _controller = null;
+        cameraController.dispose();
+      }
     } else if (state == AppLifecycleState.resumed) {
-      _initCameraController(cameraController.description);
+      final cam = _activeCamera ?? (_cameras.isNotEmpty ? _cameras.first : null);
+      if (cam != null && _controller == null) {
+        _initCameraController(cam);
+      }
     }
   }
 
@@ -79,6 +86,7 @@ class _LiveFaceCameraScreenState extends State<LiveFaceCameraScreen> with Widget
   }
 
   Future<void> _initCameraController(CameraDescription camera) async {
+    _activeCamera = camera;
     final controller = CameraController(
       camera,
       ResolutionPreset.high,

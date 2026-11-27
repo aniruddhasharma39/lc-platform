@@ -5,8 +5,9 @@ import { prisma } from '../lib/prisma';
 import { authenticate } from '../middleware/auth';
 import { sendDutyRosterEmail } from '../lib/emailService';
 import { DEFAULT_3_SHIFT_CONFIG } from './shifts';
-import { isDeveloperUser } from '../lib/railwayHierarchy';
+import { isDeveloperUser, getDesignationConfig, buildUserGateWhereClause } from '../lib/railwayHierarchy';
 import { analyzeRosterChartWithGemini } from '../lib/geminiRosterService';
+import { getISTDateString, getISTDayOfWeek } from '../lib/timeUtils';
 
 const router = Router();
 router.use(authenticate);
@@ -83,57 +84,49 @@ router.get('/', async (req: any, res, next) => {
       }
     }
 
-    // Default date to today in YYYY-MM-DD
+    // Default date to today in YYYY-MM-DD (IST-aware)
     let dateStr = req.query.date as string;
     if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-      const now = new Date();
-      dateStr = now.toISOString().split('T')[0];
+      dateStr = getISTDateString(new Date());
     }
 
-    // Scoping for division
+    // Scoping for division/zone
+    const desig = getDesignationConfig(req.user.designation || req.user.role);
+    const isZonal = desig?.level === 'ZONAL' || req.user.division === 'All Divisions';
+
     let stationWhere: any = {};
-    if (req.user.division && !isDeveloperUser(req.user)) {
+    if (isZonal && req.user.zone) {
+      stationWhere.zone = { equals: req.user.zone, mode: 'insensitive' };
+    } else if (req.user.division && req.user.division !== 'All Divisions' && !isDeveloperUser(req.user)) {
       stationWhere.division = { equals: req.user.division, mode: 'insensitive' };
     }
+
+    // Single source of truth: resolve accessible gates & stations via buildUserGateWhereClause
+    const gateScopeWhere = await buildUserGateWhereClause(req.user, prisma);
 
     // Fetch station
     let station = null;
     if (stationId) {
-      station = await prisma.station.findUnique({
-        where: { id: stationId },
+      station = await prisma.station.findFirst({
+        where: { id: stationId, gates: { some: gateScopeWhere } },
         select: { id: true, code: true, name: true, division: true, zone: true }
       });
     }
 
-    if (!station || (station && (await prisma.lCGate.count({ where: { stationId: station.id } })) === 0)) {
-      // 1. Try first station in viewer's division that HAS active LC gates
+    if (!station) {
+      // 1. Try first accessible station that HAS active LC gates in user's hierarchy
       station = await prisma.station.findFirst({
-        where: {
-          ...stationWhere,
-          gates: { some: {} }
-        },
+        where: { gates: { some: gateScopeWhere } },
         select: { id: true, code: true, name: true, division: true, zone: true },
         orderBy: { name: 'asc' }
       });
 
-      // 2. Fallback to any station system-wide that HAS active LC gates
-      if (!station) {
-        station = await prisma.station.findFirst({
-          where: { gates: { some: {} } },
-          select: { id: true, code: true, name: true, division: true, zone: true },
-          orderBy: { name: 'asc' }
-        });
-      }
-
       if (station) stationId = station.id;
     }
 
-    // Fetch ONLY stations in user's jurisdiction that actually have LC gates created
+    // Fetch ONLY stations in user's hierarchical jurisdiction that have accessible LC gates
     let stations = await prisma.station.findMany({
-      where: {
-        ...stationWhere,
-        gates: { some: {} }
-      },
+      where: { gates: { some: gateScopeWhere } },
       select: {
         id: true,
         code: true,
@@ -147,40 +140,8 @@ router.get('/', async (req: any, res, next) => {
       ]
     });
 
-    // If division has no stations with gates, fallback system-wide to stations with gates
-    if (stations.length === 0) {
-      stations = await prisma.station.findMany({
-        where: {
-          gates: { some: {} }
-        },
-        select: {
-          id: true,
-          code: true,
-          name: true,
-          division: true,
-          zone: true,
-          _count: { select: { gates: true } }
-        },
-        orderBy: [
-          { name: 'asc' }
-        ]
-      });
-    }
-
-    // Fetch LC gates: for PWI / CPWI / Supervisor, restrict to their station or division
-    let gateWhere: any = {};
-    if (stationId) {
-      gateWhere = { stationId };
-    } else if (req.user.division && !isDeveloperUser(req.user)) {
-      gateWhere = {
-        OR: [
-          { division: { equals: req.user.division, mode: 'insensitive' } },
-          { station: { division: { equals: req.user.division, mode: 'insensitive' } } }
-        ]
-      };
-    } else if (!isRosterAuthor(req.user) && stationId) {
-      gateWhere = { stationId };
-    }
+    // Fetch LC gates strictly within user's hierarchical jurisdiction
+    const gateWhere: any = stationId ? { AND: [{ stationId }, gateScopeWhere] } : gateScopeWhere;
 
     const gates = await prisma.lCGate.findMany({
       where: gateWhere,
@@ -266,7 +227,14 @@ router.get('/', async (req: any, res, next) => {
           { assignedGates: { some: { gate: { stationId } } } }
         ]
       });
-    } else if (req.user.division && !isDeveloperUser(req.user)) {
+    } else if (isZonal && req.user.zone) {
+      gatemenConditions.push({
+        OR: [
+          { zone: { equals: req.user.zone, mode: 'insensitive' } },
+          { station: { zone: { equals: req.user.zone, mode: 'insensitive' } } }
+        ]
+      });
+    } else if (req.user.division && req.user.division !== 'All Divisions' && !isDeveloperUser(req.user)) {
       gatemenConditions.push({
         OR: [
           { division: { equals: req.user.division, mode: 'insensitive' } },
@@ -381,32 +349,37 @@ router.post('/publish', async (req: any, res, next) => {
     const stationName = station ? `${station.name} (${station.code})` : 'Railway Station';
 
     for (const item of data.assignments) {
-      const rosterEntry = await prisma.gateDutyRoster.upsert({
+      const existingRoster = await prisma.gateDutyRoster.findFirst({
         where: {
-          gateId_date_shiftName: {
-            gateId: item.gateId,
-            date: data.date,
-            shiftName: item.shiftName,
-          }
-        },
-        update: {
-          startTime: item.startTime,
-          endTime: item.endTime,
-          gatemanUserId: item.gatemanId,
-          createdById: req.user.id,
-          stationId: data.stationId,
-        },
-        create: {
           gateId: item.gateId,
-          stationId: data.stationId,
           date: data.date,
           shiftName: item.shiftName,
-          startTime: item.startTime,
-          endTime: item.endTime,
-          gatemanUserId: item.gatemanId,
-          createdById: req.user.id,
         }
       });
+
+      const rosterEntry = existingRoster
+        ? await prisma.gateDutyRoster.update({
+            where: { id: existingRoster.id },
+            data: {
+              startTime: item.startTime,
+              endTime: item.endTime,
+              gatemanUserId: item.gatemanId,
+              createdById: req.user.id,
+              stationId: data.stationId,
+            }
+          })
+        : await prisma.gateDutyRoster.create({
+            data: {
+              gateId: item.gateId,
+              stationId: data.stationId,
+              date: data.date,
+              shiftName: item.shiftName,
+              startTime: item.startTime,
+              endTime: item.endTime,
+              gatemanUserId: item.gatemanId,
+              createdById: req.user.id,
+            }
+          });
       results.push(rosterEntry);
 
       // Group by gateman for email notification
@@ -478,18 +451,55 @@ router.post('/publish', async (req: any, res, next) => {
   }
 });
 
+function resolveRosterTimesFallback(shiftCode?: string | null, startTime?: string | null, endTime?: string | null): { startTime: string; endTime: string } {
+  const s = (startTime || '').trim();
+  const e = (endTime || '').trim();
+  const c = (shiftCode || '').trim().toUpperCase();
+  if (c === 'W/R' || c === 'N/R' || c === '-') {
+    return { startTime: '00:00', endTime: '00:00' };
+  }
+  if (s && e && !(s === '00:00' && e === '00:00')) {
+    return { startTime: s, endTime: e };
+  }
+  const known: Record<string, { startTime: string; endTime: string }> = {
+    '06-14': { startTime: '06:00', endTime: '14:00' },
+    '14-22': { startTime: '14:00', endTime: '22:00' },
+    '22-06': { startTime: '22:00', endTime: '06:00' },
+    '08-20': { startTime: '08:00', endTime: '20:00' },
+    '20-08': { startTime: '20:00', endTime: '08:00' },
+    '07-19': { startTime: '07:00', endTime: '19:00' },
+    '19-24': { startTime: '19:00', endTime: '24:00' },
+    '00-07': { startTime: '00:00', endTime: '07:00' },
+    '09-17': { startTime: '09:00', endTime: '17:00' },
+  };
+  if (known[c]) return known[c];
+  const m = c.match(/^(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?$/);
+  if (m) {
+    return {
+      startTime: `${m[1].padStart(2, '0')}:${m[2] || '00'}`,
+      endTime: `${m[3].padStart(2, '0')}:${m[4] || '00'}`,
+    };
+  }
+  return { startTime: s || '07:00', endTime: e || '19:00' };
+}
+
 /**
  * GET /api/v1/roster/my-shifts
- * Allows Gatemen to view their assigned upcoming shifts.
+ * Allows Gatemen to view their assigned upcoming shifts, including shifts swapped to them.
  */
 router.get('/my-shifts', async (req: any, res, next) => {
   try {
     const userId = req.user.id;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const istNow = new Date(Date.now() + 330 * 60 * 1000);
+    const todayStr = istNow.toISOString().split('T')[0];
 
-    const shifts = await prisma.gateDutyRoster.findMany({
+    const specificShifts = await prisma.gateDutyRoster.findMany({
       where: {
-        gatemanUserId: userId,
+        OR: [
+          { gatemanUserId: userId },
+          { activeGatemanUserId: userId }
+        ],
+        isPermanent: false,
         date: { gte: todayStr }
       },
       include: {
@@ -498,25 +508,457 @@ router.get('/my-shifts', async (req: any, res, next) => {
         },
         createdBy: {
           select: { fullName: true, designation: true }
+        },
+        gateman: {
+          select: { id: true, fullName: true, employeeId: true }
+        },
+        activeGateman: {
+          select: { id: true, fullName: true, employeeId: true }
+        },
+        swapRequests: {
+          where: { status: 'PENDING' },
+          include: {
+            receiver: { select: { id: true, fullName: true, employeeId: true } }
+          }
         }
       },
       orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+      take: 30
+    });
+
+    const permanentShifts = await prisma.gateDutyRoster.findMany({
+      where: {
+        OR: [
+          { gatemanUserId: userId },
+          { activeGatemanUserId: userId }
+        ],
+        isPermanent: true,
+      },
+      include: {
+        gate: {
+          select: { id: true, lcNumber: true, locationName: true, station: { select: { name: true, code: true } } }
+        },
+        createdBy: {
+          select: { fullName: true, designation: true }
+        },
+        gateman: {
+          select: { id: true, fullName: true, employeeId: true }
+        },
+        activeGateman: {
+          select: { id: true, fullName: true, employeeId: true }
+        },
+        swapRequests: {
+          where: { status: 'PENDING' },
+          include: {
+            receiver: { select: { id: true, fullName: true, employeeId: true } }
+          }
+        }
+      }
+    });
+
+    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const expandedShifts: any[] = [...specificShifts];
+
+    if (permanentShifts.length > 0) {
+      // Bug 1.6 fix: fetch all specific overrides for these gates so swapped/off overrides hide permanent fallback
+      const permGateIds = Array.from(new Set(permanentShifts.map(p => p.gateId)));
+      const gateOverrides = await prisma.gateDutyRoster.findMany({
+        where: {
+          gateId: { in: permGateIds },
+          isPermanent: false,
+          date: { gte: todayStr },
+        },
+        select: { gateId: true, date: true, shiftName: true, gatemanUserId: true },
+      });
+
+      for (let offset = 0; offset < 7; offset++) {
+        const d = new Date(istNow);
+        d.setUTCDate(istNow.getUTCDate() + offset);
+        const dateStr = d.toISOString().split('T')[0];
+        const dow = dayNames[d.getUTCDay()];
+
+        for (const perm of permanentShifts) {
+          if (perm.dayOfWeek !== dow) continue;
+          const hasOverride =
+            specificShifts.some(s => s.gateId === perm.gateId && s.date === dateStr) ||
+            gateOverrides.some(o => o.gateId === perm.gateId && o.date === dateStr && (o.shiftName === perm.shiftName || o.gatemanUserId === perm.gatemanUserId));
+          if (!hasOverride) {
+            expandedShifts.push({
+              ...perm,
+              date: dateStr,
+              swapRequests: (perm.swapRequests || []).filter((sr: any) => sr.date === dateStr || sr.date === 'PERMANENT'),
+            });
+          }
+        }
+      }
+      expandedShifts.sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+    }
+
+    res.json({
+      shifts: expandedShifts.slice(0, 30).map(s => {
+        const isOriginalGateman = s.gatemanUserId === userId;
+        const isActiveWorker = s.activeGatemanUserId ? s.activeGatemanUserId === userId : isOriginalGateman;
+        const isSwappedAway = isOriginalGateman && s.isSwapped && s.activeGatemanUserId !== userId;
+        const isSwappedToMe = !isOriginalGateman && s.activeGatemanUserId === userId;
+        const pendingSwap = s.swapRequests && s.swapRequests.length > 0 ? s.swapRequests[0] : null;
+        const times = resolveRosterTimesFallback(s.shiftCode, s.startTime, s.endTime);
+
+        return {
+          id: s.id,
+          date: s.date,
+          shiftName: s.shiftName,
+          shiftCode: s.shiftCode,
+          startTime: times.startTime,
+          endTime: times.endTime,
+          gateId: s.gateId,
+          gateNumber: s.gate.lcNumber.startsWith('LC-') ? s.gate.lcNumber : `LC-${s.gate.lcNumber}`,
+          locationName: s.gate.locationName,
+          stationName: s.gate.station?.name || 'Assigned Station',
+          assignedBy: s.createdBy?.fullName || 'PWI / CPWI',
+          isSwapped: s.isSwapped,
+          isSwappedAway,
+          isSwappedToMe,
+          isActiveWorker,
+          originalGateman: s.gateman,
+          activeGateman: s.activeGateman,
+          pendingSwap: pendingSwap ? {
+            id: pendingSwap.id,
+            receiverName: pendingSwap.receiver?.fullName || 'Co-Gateman',
+            receiverId: pendingSwap.receiverId,
+            reason: pendingSwap.reason,
+            createdAt: pendingSwap.createdAt
+          } : null
+        };
+      })
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// =========================================================================
+// GATEMAN DUTY SWAP & HANDOVER SYSTEM
+// =========================================================================
+
+/**
+ * GET /api/v1/roster/gate-peers/:gateId
+ * Retrieves only gatemen assigned to this specific LC gate for duty handover.
+ */
+router.get('/gate-peers/:gateId', async (req: any, res, next) => {
+  try {
+    const gateId = parseInt(req.params.gateId, 10);
+    if (isNaN(gateId)) {
+      return res.status(400).json({ error: 'Valid gateId parameter is required' });
+    }
+
+    const userGates = await prisma.userGate.findMany({
+      where: {
+        gateId,
+        userId: { not: req.user.id }
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            fullName: true,
+            employeeId: true,
+            designation: true,
+            mobile: true,
+            isFaceEnrolled: true
+          }
+        }
+      }
+    });
+
+    const peers = userGates.map((ug: any) => ug.user).filter(Boolean);
+
+    res.json({
+      success: true,
+      gateId,
+      count: peers.length,
+      peers
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * POST /api/v1/roster/swap-request
+ * Creates an advance duty swap / handover request.
+ */
+router.post('/swap-request', async (req: any, res, next) => {
+  try {
+    const { rosterId, receiverId, reason, targetDate } = req.body;
+
+    if (!rosterId || !receiverId) {
+      return res.status(400).json({ error: 'rosterId and receiverId are required' });
+    }
+
+    const parsedRosterId = parseInt(rosterId, 10);
+    const parsedReceiverId = parseInt(receiverId, 10);
+
+    const roster = await prisma.gateDutyRoster.findUnique({
+      where: { id: parsedRosterId },
+      include: { gate: true, station: true, gateman: true }
+    });
+
+    if (!roster) {
+      return res.status(404).json({ error: 'Duty roster record not found' });
+    }
+
+    // Verify requesting user is the current assigned worker or author
+    const currentAssignee = roster.activeGatemanUserId || roster.gatemanUserId;
+    if (currentAssignee !== req.user.id && !isRosterAuthor(req.user)) {
+      return res.status(403).json({ error: 'You are not assigned to this duty roster.' });
+    }
+
+    if (parsedReceiverId === req.user.id) {
+      return res.status(400).json({ error: 'Cannot swap shift with yourself.' });
+    }
+
+    // Verify receiver is assigned to this specific gate
+    const isReceiverAssigned = await prisma.userGate.findFirst({
+      where: {
+        gateId: roster.gateId,
+        userId: parsedReceiverId
+      },
+      include: { user: true }
+    });
+
+    if (!isReceiverAssigned) {
+      return res.status(400).json({
+        error: 'Security constraint: The selected substitute is not officially assigned to this LC gate.'
+      });
+    }
+
+    // Prevent duplicate pending swap requests for same shift
+    const existingPending = await prisma.shiftSwapRequest.findFirst({
+      where: {
+        rosterId: roster.id,
+        status: 'PENDING'
+      }
+    });
+
+    if (existingPending) {
+      return res.status(400).json({
+        error: 'A pending swap request is already active for this shift. Please cancel it before sending a new one.'
+      });
+    }
+
+    const swapRequest = await prisma.shiftSwapRequest.create({
+      data: {
+        requesterId: req.user.id,
+        receiverId: parsedReceiverId,
+        rosterId: roster.id,
+        gateId: roster.gateId,
+        stationId: roster.stationId,
+        date: (targetDate && /^\d{4}-\d{2}-\d{2}$/.test(String(targetDate))) ? String(targetDate) : roster.date,
+        shiftName: roster.shiftName,
+        reason: (reason || 'Mutual Duty Handover').trim(),
+        status: 'PENDING'
+      },
+      include: {
+        requester: { select: { id: true, fullName: true, employeeId: true } },
+        receiver: { select: { id: true, fullName: true, employeeId: true } },
+        gate: { select: { id: true, lcNumber: true, locationName: true } }
+      }
+    });
+
+    res.json({
+      success: true,
+      message: `Duty swap request sent to ${isReceiverAssigned.user.fullName}. Once accepted, it takes effect immediately.`,
+      swapRequest
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GET /api/v1/roster/swap-requests/my
+ * Fetches all incoming and outgoing swap requests for the logged-in gateman.
+ */
+router.get('/swap-requests/my', async (req: any, res, next) => {
+  try {
+    const userId = req.user.id;
+
+    const incoming = await prisma.shiftSwapRequest.findMany({
+      where: { receiverId: userId },
+      include: {
+        requester: { select: { id: true, fullName: true, employeeId: true, designation: true, mobile: true } },
+        gate: { select: { id: true, lcNumber: true, locationName: true } },
+        station: { select: { id: true, name: true, code: true } },
+        roster: true
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 20
+    });
+
+    const outgoing = await prisma.shiftSwapRequest.findMany({
+      where: { requesterId: userId },
+      include: {
+        receiver: { select: { id: true, fullName: true, employeeId: true, designation: true, mobile: true } },
+        gate: { select: { id: true, lcNumber: true, locationName: true } },
+        station: { select: { id: true, name: true, code: true } },
+        roster: true
+      },
+      orderBy: { createdAt: 'desc' },
       take: 20
     });
 
     res.json({
-      shifts: shifts.map(s => ({
-        id: s.id,
-        date: s.date,
-        shiftName: s.shiftName,
-        startTime: s.startTime,
-        endTime: s.endTime,
-        gateId: s.gateId,
-        gateNumber: `LC-${s.gate.lcNumber}`,
-        locationName: s.gate.locationName,
-        stationName: s.gate.station?.name || 'Assigned Station',
-        assignedBy: s.createdBy?.fullName || 'PWI / CPWI',
-      }))
+      success: true,
+      incoming,
+      outgoing
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * POST /api/v1/roster/swap-requests/:id/respond
+ * Receiver accepts or declines a duty swap request.
+ * If accepted: Takes effect immediately!
+ */
+router.post('/swap-requests/:id/respond', async (req: any, res, next) => {
+  try {
+    const swapId = parseInt(req.params.id, 10);
+    const { action } = req.body;
+
+    if (!['ACCEPT', 'DECLINE'].includes(action)) {
+      return res.status(400).json({ error: 'Action must be ACCEPT or DECLINE' });
+    }
+
+    const swap = await prisma.shiftSwapRequest.findUnique({
+      where: { id: swapId },
+      include: {
+        roster: true,
+        requester: { select: { fullName: true, employeeId: true } },
+        gate: true
+      }
+    });
+
+    if (!swap) {
+      return res.status(404).json({ error: 'Swap request not found' });
+    }
+
+    if (swap.receiverId !== req.user.id) {
+      return res.status(403).json({ error: 'You are not the designated recipient of this swap request.' });
+    }
+
+    if (swap.status !== 'PENDING') {
+      return res.status(400).json({ error: `Swap request is already ${swap.status.toLowerCase()}.` });
+    }
+
+    if (action === 'ACCEPT') {
+      if (swap.roster?.isPermanent) {
+        // Bug 1.6 fix: for permanent shifts, materialize a date-specific override instead of
+        // mutating the permanent row (which would swap ALL 52 weeks permanently)
+        const targetDate = swap.date !== 'PERMANENT' ? swap.date : getISTDateString(new Date());
+        await prisma.$transaction([
+          prisma.shiftSwapRequest.update({
+            where: { id: swap.id },
+            data: { status: 'ACCEPTED', acceptedAt: new Date() }
+          }),
+          prisma.gateDutyRoster.create({
+            data: {
+              gateId: swap.roster.gateId,
+              stationId: swap.roster.stationId,
+              date: targetDate,
+              shiftName: swap.shiftName,
+              startTime: swap.roster.startTime,
+              endTime: swap.roster.endTime,
+              shiftCode: swap.roster.shiftCode,
+              weekStartDate: targetDate,
+              dayOfWeek: swap.roster.dayOfWeek,
+              gatemanUserId: swap.roster.gatemanUserId,
+              activeGatemanUserId: req.user.id,
+              isSwapped: true,
+              isPermanent: false,
+              createdById: swap.roster.createdById || req.user.id,
+            }
+          })
+        ]);
+      } else {
+        // Immediate peer activation for non-permanent shifts: update swap status and roster active assignee
+        await prisma.$transaction([
+          prisma.shiftSwapRequest.update({
+            where: { id: swap.id },
+            data: {
+              status: 'ACCEPTED',
+              acceptedAt: new Date()
+            }
+          }),
+          prisma.gateDutyRoster.update({
+            where: { id: swap.rosterId },
+            data: {
+              activeGatemanUserId: req.user.id,
+              isSwapped: true
+            }
+          })
+        ]);
+      }
+
+      return res.json({
+        success: true,
+        message: `Duty swap accepted! You are now assigned to ${swap.shiftName} on ${swap.date} at LC-${swap.gate.lcNumber}.`
+      });
+    } else {
+      await prisma.shiftSwapRequest.update({
+        where: { id: swap.id },
+        data: {
+          status: 'DECLINED',
+          declinedAt: new Date()
+        }
+      });
+
+      return res.json({
+        success: true,
+        message: 'Duty swap request declined.'
+      });
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * POST /api/v1/roster/swap-requests/:id/cancel
+ * Allows requester to cancel their own pending swap request.
+ */
+router.post('/swap-requests/:id/cancel', async (req: any, res, next) => {
+  try {
+    const swapId = parseInt(req.params.id, 10);
+
+    const swap = await prisma.shiftSwapRequest.findUnique({
+      where: { id: swapId }
+    });
+
+    if (!swap) {
+      return res.status(404).json({ error: 'Swap request not found' });
+    }
+
+    if (swap.requesterId !== req.user.id) {
+      return res.status(403).json({ error: 'You are not authorized to cancel this request.' });
+    }
+
+    if (swap.status !== 'PENDING') {
+      return res.status(400).json({ error: `Cannot cancel a request that is already ${swap.status.toLowerCase()}.` });
+    }
+
+    await prisma.shiftSwapRequest.update({
+      where: { id: swap.id },
+      data: {
+        status: 'CANCELLED',
+        cancelledAt: new Date()
+      }
+    });
+
+    res.json({
+      success: true,
+      message: 'Duty swap request cancelled.'
     });
   } catch (error) {
     next(error);
@@ -529,14 +971,17 @@ router.get('/my-shifts', async (req: any, res, next) => {
 
 const publishWeeklySchema = z.object({
   gateId: z.number().int(),
-  weekStartDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'weekStartDate must be YYYY-MM-DD'),
+  weekStartDate: z.string(),
   mode: z.enum(['PERMANENT', 'SPECIFIC_WEEK', 'RESET']).optional().default('SPECIFIC_WEEK'),
+  overwriteConfirmed: z.boolean().optional().default(false),
+  periodType: z.string().optional(),
+  targetDates: z.array(z.string()).optional(),
   assignments: z.array(z.object({
     gatemanId: z.number().int().optional(),
     gatemanUserId: z.number().int().optional(),
-    dayOfWeek: z.enum(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']).optional(),
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-    shiftCode: z.string().optional(), // "07-19", "19-24", "00-07", "W/R", "N/R", "-"
+    dayOfWeek: z.string().optional(),
+    date: z.string().optional(),
+    shiftCode: z.string().optional(), // "06-14", "14-22", "22-06", "08-20", "20-08", "W/R", "N/R", "-"
     startTime: z.string().default('07:00').optional(),
     endTime: z.string().default('19:00').optional(),
     shiftName: z.string().optional(),
@@ -611,11 +1056,13 @@ router.get('/weekly', async (req: any, res, next) => {
     if (weekStartDateStr && /^\d{4}-\d{2}-\d{2}$/.test(weekStartDateStr)) {
       startDate = new Date(weekStartDateStr + 'T00:00:00Z');
     } else {
-      const now = new Date();
-      const day = now.getUTCDay(); // 0 = Sunday
-      startDate = new Date(now);
-      startDate.setUTCDate(now.getUTCDate() - day);
-      weekStartDateStr = startDate.toISOString().split('T')[0];
+      // Bug 1.3 fix: compute default weekStartDate in IST to avoid off-by-one between 00:00–05:29 IST
+      const istNow = new Date(Date.now() + 5.5 * 3600000);
+      const day = istNow.getUTCDay(); // 0 = Sunday in IST
+      const startDateIst = new Date(istNow);
+      startDateIst.setUTCDate(istNow.getUTCDate() - day);
+      startDate = new Date(startDateIst.toISOString().split('T')[0] + 'T00:00:00Z');
+      weekStartDateStr = startDateIst.toISOString().split('T')[0];
     }
 
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -722,6 +1169,51 @@ router.get('/weekly', async (req: any, res, next) => {
         createdBy: { select: { id: true, fullName: true, designation: true } },
       },
     });
+
+    // 2b. Ensure station Restkeepers AND anyone explicitly rostered in specificEntries/permanentEntries
+    // (even if their primary UserGate is another gate at the station) are always included in the matrix
+    const existingIds = new Set(staffList.map(s => s.id));
+    const rosteredIds = new Set<number>();
+    for (const e of [...specificEntries, ...permanentEntries]) {
+      if (e.gatemanUserId && !existingIds.has(e.gatemanUserId)) rosteredIds.add(e.gatemanUserId);
+      if (e.activeGatemanUserId && !existingIds.has(e.activeGatemanUserId)) rosteredIds.add(e.activeGatemanUserId);
+    }
+
+    const extraStaff = await prisma.user.findMany({
+      where: {
+        OR: [
+          ...(rosteredIds.size > 0 ? [{ id: { in: Array.from(rosteredIds) } }] : []),
+          ...(gate.stationId ? [{
+            stationId: gate.stationId,
+            status: 'APPROVED',
+            id: { notIn: Array.from(existingIds) },
+            OR: [
+              { role: { name: 'Restkeeper' } },
+              { designation: { contains: 'Restkeeper', mode: 'insensitive' as const } },
+            ],
+          }] : []),
+        ],
+      },
+      select: {
+        id: true,
+        fullName: true,
+        employeeId: true,
+        mobile: true,
+        email: true,
+        designation: true,
+        pmeExpiryDate: true,
+        rcExpiryDate: true,
+        role: { select: { name: true } },
+      },
+      orderBy: { fullName: 'asc' },
+    });
+
+    for (const es of extraStaff) {
+      if (!existingIds.has(es.id)) {
+        staffList.push(es);
+        existingIds.add(es.id);
+      }
+    }
 
     // 3. Build staff 7-day matrix dynamically (2-tier fallback: Specific override takes precedence, else Permanent Master Cycle)
     const matrix = staffList.map(staff => {
@@ -857,13 +1349,44 @@ router.post('/publish-weekly', async (req: any, res, next) => {
     const stationId = gate.stationId || 1;
     const mode = data.mode || 'SPECIFIC_WEEK';
 
-    // Collect week dates for cleanup/reset operations
-    const startDate = new Date(data.weekStartDate + 'T00:00:00Z');
-    const weekDates = [0, 1, 2, 3, 4, 5, 6].map(i => {
-      const d = new Date(startDate);
-      d.setUTCDate(startDate.getUTCDate() + i);
-      return d.toISOString().split('T')[0];
-    });
+    // Collect target dates for conflict detection, cleanup, and publishing
+    let targetDates: string[] = [];
+    if (data.targetDates && Array.isArray(data.targetDates) && data.targetDates.length > 0) {
+      targetDates = Array.from(new Set(data.targetDates));
+    } else if (data.assignments && data.assignments.length > 0) {
+      targetDates = Array.from(new Set(data.assignments.map(a => a.date).filter(Boolean) as string[]));
+    }
+
+    if (targetDates.length === 0) {
+      const startDate = new Date(data.weekStartDate + 'T00:00:00Z');
+      targetDates = [0, 1, 2, 3, 4, 5, 6].map(i => {
+        const d = new Date(startDate);
+        d.setUTCDate(startDate.getUTCDate() + i);
+        return d.toISOString().split('T')[0];
+      });
+    }
+
+    // -------------------------------------------------------------
+    // QUESTION 1 (OPTION A): Overwrite Confirmation Check
+    // -------------------------------------------------------------
+    if (mode !== 'RESET' && !data.overwriteConfirmed && targetDates.length > 0 && targetDates[0] !== 'PERMANENT') {
+      const existingCount = await prisma.gateDutyRoster.count({
+        where: {
+          gateId: data.gateId,
+          date: { in: targetDates },
+          isPermanent: false,
+        },
+      });
+
+      if (existingCount > 0) {
+        return res.status(409).json({
+          conflict: true,
+          existingCount,
+          conflictDates: targetDates,
+          message: `Existing shifts (${existingCount} assignments across ${targetDates.length} day(s)) found for these dates. Overwrite and update with the newly scanned chart?`,
+        });
+      }
+    }
 
     // -------------------------------------------------------------
     // MODE: RESET (Revert specific week back to Permanent Master Cycle)
@@ -872,7 +1395,7 @@ router.post('/publish-weekly', async (req: any, res, next) => {
       const deleted = await prisma.gateDutyRoster.deleteMany({
         where: {
           gateId: data.gateId,
-          date: { in: weekDates },
+          date: { in: targetDates },
           isPermanent: false,
         },
       });
@@ -881,14 +1404,14 @@ router.post('/publish-weekly', async (req: any, res, next) => {
         data: {
           userId: req.user.id,
           action: 'RESET_WEEKLY_ROSTER',
-          details: `Reset week ${data.weekStartDate} for LC Gate ${gate.lcNumber} to Permanent Master Roster (removed ${deleted.count} overrides) by ${req.user.role}`,
+          details: `Reset period ${data.weekStartDate} for LC Gate ${gate.lcNumber} to Permanent Master Roster (removed ${deleted.count} overrides) by ${req.user.role}`,
         },
       });
 
       return res.json({
         success: true,
         mode: 'RESET',
-        message: `Week ${data.weekStartDate} has been reset to follow the Permanent Master Roster cycle.`,
+        message: `Period ${data.weekStartDate} has been reset to follow the Permanent Master Roster cycle.`,
         clearedCount: deleted.count,
       });
     }
@@ -913,7 +1436,12 @@ router.post('/publish-weekly', async (req: any, res, next) => {
         const targetUserId = item.gatemanId ?? item.gatemanUserId ?? 0;
         if (!targetUserId) continue;
 
-        const permShiftName = `${item.dayOfWeek}_${targetUserId}`;
+        // Bug 1.7 fix: use meaningful shiftName from shiftCode, not userId-suffixed key
+        const permShiftName: string = (item.shiftName && item.shiftName.trim() && !item.shiftName.includes('_'))
+          ? item.shiftName.trim()
+          : (item.shiftCode && item.shiftCode !== '-' ? `${item.dayOfWeek || 'Shift'} (${item.shiftCode})` : (item.dayOfWeek || 'General Shift'));
+
+        const permTimes = resolveRosterTimesFallback(item.shiftCode, item.startTime, item.endTime);
 
         const permEntry = await prisma.gateDutyRoster.create({
           data: {
@@ -921,8 +1449,8 @@ router.post('/publish-weekly', async (req: any, res, next) => {
             stationId,
             date: 'PERMANENT',
             shiftName: permShiftName,
-            startTime: item.startTime || '07:00',
-            endTime: item.endTime || '19:00',
+            startTime: permTimes.startTime,
+            endTime: permTimes.endTime,
             gatemanUserId: targetUserId,
             createdById: req.user.id,
             weekStartDate: 'PERMANENT',
@@ -938,11 +1466,11 @@ router.post('/publish-weekly', async (req: any, res, next) => {
         results.push(permEntry);
       }
 
-      // Purge any old overrides for this week so current week immediately shows the new permanent baseline
+      // Purge any old overrides for targetDates so baseline takes immediate effect
       await prisma.gateDutyRoster.deleteMany({
         where: {
           gateId: data.gateId,
-          date: { in: weekDates },
+          date: { in: targetDates },
           isPermanent: false,
         },
       });
@@ -951,27 +1479,27 @@ router.post('/publish-weekly', async (req: any, res, next) => {
         data: {
           userId: req.user.id,
           action: 'PUBLISH_PERMANENT_ROSTER',
-          details: `Published Permanent Master Roster for LC Gate ${gate.lcNumber} (7-day cycle, ${results.length} shifts, all 52 weeks) by ${req.user.role}`,
+          details: `Published Permanent Master Roster for LC Gate ${gate.lcNumber} (${results.length} shifts, all 52 weeks) by ${req.user.role}`,
         },
       });
 
       return res.json({
         success: true,
         mode: 'PERMANENT',
-        message: `Permanent Master Duty Roster for LC Gate ${gate.lcNumber} published. This 7-day cycle will repeat automatically across all 52 weeks of the year.`,
+        message: `Permanent Master Duty Roster for LC Gate ${gate.lcNumber} published. This cycle will repeat automatically across all 52 weeks of the year.`,
         gateNumber: gate.lcNumber,
         assignedCount: results.length,
       });
     }
 
     // -------------------------------------------------------------
-    // MODE: SPECIFIC_WEEK (Creates temporary overrides for this week only)
+    // MODE: SPECIFIC_WEEK / MULTI-PERIOD (Overrides for specified dates)
     // -------------------------------------------------------------
-    // First clear existing specific overrides for this week to avoid duplicate or orphaned shift entries
+    // Clear existing specific overrides for these targetDates to avoid duplicate or orphaned shift entries
     await prisma.gateDutyRoster.deleteMany({
       where: {
         gateId: data.gateId,
-        date: { in: weekDates },
+        date: { in: targetDates },
         isPermanent: false,
       },
     });
@@ -983,20 +1511,27 @@ router.post('/publish-weekly', async (req: any, res, next) => {
       if (!targetUserId) continue;
 
       const resolvedShiftName = item.shiftName ||
-        (item.shiftCode === '07-19' ? 'Day Shift (07:00 - 19:00)' :
+        (item.shiftCode === '06-14' ? 'Morning Shift (06:00 - 14:00)' :
+         item.shiftCode === '14-22' ? 'Evening Shift (14:00 - 22:00)' :
+         item.shiftCode === '22-06' ? 'Night Shift (22:00 - 06:00)' :
+         item.shiftCode === '08-20' ? 'Day Shift (08:00 - 20:00)' :
+         item.shiftCode === '20-08' ? 'Night Shift (20:00 - 08:00)' :
+         item.shiftCode === '07-19' ? 'Day Shift (07:00 - 19:00)' :
          item.shiftCode === '19-24' ? 'Evening Shift (19:00 - 24:00)' :
          item.shiftCode === '00-07' ? 'Night Shift (00:00 - 07:00)' :
          item.shiftCode === 'W/R' ? 'Weekly Rest (W/R)' :
          item.shiftCode === 'N/R' ? 'Night Rest (N/R)' : `Shift ${item.shiftCode}`);
 
+      const resolvedTimes = resolveRosterTimesFallback(item.shiftCode, item.startTime, item.endTime);
+
       const entry = await prisma.gateDutyRoster.create({
         data: {
           gateId: data.gateId,
           stationId,
-          date: item.date || weekDates[0],
+          date: item.date || targetDates[0],
           shiftName: resolvedShiftName,
-          startTime: item.startTime || '07:00',
-          endTime: item.endTime || '19:00',
+          startTime: resolvedTimes.startTime,
+          endTime: resolvedTimes.endTime,
           gatemanUserId: targetUserId,
           createdById: req.user.id,
           weekStartDate: data.weekStartDate,
@@ -1055,6 +1590,8 @@ router.post('/scan-chart', upload.single('image'), async (req: any, res, next) =
     const hintGateId = req.body.gateId ? parseInt(req.body.gateId, 10) : undefined;
     const hintStationId = req.body.stationId ? parseInt(req.body.stationId, 10) : undefined;
     const weekStartDate = req.body.weekStartDate as string | undefined;
+    const periodType = (req.body.periodType as any) || 'AUTO';
+    const shiftRegime = (req.body.shiftRegime as any) || 'AUTO';
 
     const result = await analyzeRosterChartWithGemini(
       req.file.buffer,
@@ -1064,6 +1601,8 @@ router.post('/scan-chart', upload.single('image'), async (req: any, res, next) =
         hintGateId,
         hintStationId,
         weekStartDate,
+        periodType,
+        shiftRegime,
       }
     );
 

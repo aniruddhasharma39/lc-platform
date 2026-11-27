@@ -385,10 +385,14 @@ router.post('/register', upload.any(), async (req, res, next) => {
       }
     }
 
-    if (!formId) return res.status(400).json({ error: 'Missing formId' });
-
-    // Verify form is LIVE
-    const form = await prisma.registrationForm.findUnique({ where: { id: formId } });
+    // Verify form is LIVE (Bug 2.1 fix: fall back to current LIVE form if client sent a stale/archived formId)
+    let form = formId ? await prisma.registrationForm.findUnique({ where: { id: formId } }) : null;
+    if (!form || form.status !== 'LIVE') {
+      form = await prisma.registrationForm.findFirst({
+        where: { status: 'LIVE' },
+        orderBy: { version: 'desc' },
+      });
+    }
     if (!form || form.status !== 'LIVE') {
       return res.status(400).json({ error: 'Invalid or inactive registration form' });
     }
@@ -1155,6 +1159,21 @@ router.post('/otp/verify', async (req, res, next) => {
       return res.status(404).json({ error: 'User account not found.' });
     }
 
+    // Bug 2.5 fix: enforce account status and lockout checks before issuing tokens
+    if (user.status !== 'APPROVED') {
+      return res.status(403).json({
+        error: user.status === 'DEACTIVATED'
+          ? 'Your account has been deactivated. Contact your division administrator.'
+          : 'Your account is not approved for login.',
+      });
+    }
+    if (user.lockoutUntil && user.lockoutUntil > new Date()) {
+      const minsLeft = Math.ceil((user.lockoutUntil.getTime() - Date.now()) / 60000);
+      return res.status(423).json({
+        error: `Account is temporarily locked due to failed login attempts. Try again in ${minsLeft} minute(s).`,
+      });
+    }
+
     if (newPassword && newPassword.trim().length >= 6) {
       const passwordHash = await bcrypt.hash(newPassword.trim(), 10);
       await prisma.user.update({
@@ -1249,7 +1268,74 @@ router.post('/logout', authenticate, async (req: any, res, next) => {
         where: { token: refreshToken, userId: req.user.id }
       });
     }
+    // Bug 2.5 fix: clear fcmToken on explicit logout so old user stops receiving push notifications
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: { fcmToken: null },
+    });
     res.json({ message: 'Logged out successfully' });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required'),
+  newPassword: z.string().min(6, 'New password must be at least 6 characters'),
+});
+
+// Change Password (Authenticated user changing their own password from Profile)
+router.post('/change-password', authenticate, async (req: any, res, next) => {
+  try {
+    const parsed = changePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.errors[0]?.message || 'Invalid password payload.',
+      });
+    }
+
+    const { currentPassword, newPassword } = parsed.data;
+    if (currentPassword === newPassword.trim()) {
+      return res.status(400).json({
+        error: 'New password must be different from your current password.',
+      });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { id: true, passwordHash: true, status: true },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+    if (user.status !== 'APPROVED') {
+      return res.status(403).json({ error: 'Account is not active.' });
+    }
+
+    const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!isMatch) {
+      return res.status(400).json({ error: 'Current password is incorrect.' });
+    }
+
+    const newHash = await bcrypt.hash(newPassword.trim(), 10);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash: newHash,
+        mustChangePassword: false,
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        userId: user.id,
+        action: 'PASSWORD_CHANGED',
+        details: 'User changed password from Profile screen',
+      },
+    });
+
+    res.json({ success: true, message: 'Password updated successfully.' });
   } catch (error) {
     next(error);
   }

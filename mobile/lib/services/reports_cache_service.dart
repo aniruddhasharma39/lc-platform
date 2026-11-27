@@ -170,6 +170,9 @@ class OperationalRecord {
   final String? closedBy;
   final String? trainNumber;
   final String? remarks;
+  final int? masterId;
+  final String? masterSerial;
+  final String? thingName;
 
   OperationalRecord({
     required this.id,
@@ -194,6 +197,9 @@ class OperationalRecord {
     this.closedBy,
     this.trainNumber,
     this.remarks,
+    this.masterId,
+    this.masterSerial,
+    this.thingName,
   });
 
   static DateTime? parseToIst(dynamic rawIso) {
@@ -247,6 +253,11 @@ class OperationalRecord {
       closedBy: json['closedBy']?.toString(),
       trainNumber: json['trainNumber']?.toString(),
       remarks: json['remarks']?.toString(),
+      masterId: json['masterId'] is int
+          ? json['masterId']
+          : int.tryParse(json['masterId']?.toString() ?? ''),
+      masterSerial: json['masterSerial']?.toString(),
+      thingName: json['thingName']?.toString(),
     );
   }
 
@@ -273,6 +284,9 @@ class OperationalRecord {
         'closedBy': closedBy,
         'trainNumber': trainNumber,
         'remarks': remarks,
+        'masterId': masterId,
+        'masterSerial': masterSerial,
+        'thingName': thingName,
       };
 }
 
@@ -843,7 +857,8 @@ class ReportsCacheService {
       final lc = record.lcNumber.toLowerCase();
       final loc = record.locationName.toLowerCase();
       final name = record.gateName.toLowerCase();
-      if (!lc.contains(q) && !loc.contains(q) && !name.contains(q)) {
+      final masterSerial = (record.masterSerial ?? '').toLowerCase();
+      if (!lc.contains(q) && !loc.contains(q) && !name.contains(q) && !masterSerial.contains(q)) {
         return false;
       }
     }

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { canApproveRequest, isDeveloperUser, resolveUserAlertGateIds } from '../lib/railwayHierarchy';
+import { getISTDateString } from '../lib/timeUtils';
 
 const router = Router();
 
@@ -321,7 +322,8 @@ async function buildUserNotifications(
   }
 
   // P2 — HIGH: Duty Roster Shift Assignments (for assigned Gateman)
-  const todayStr = new Date().toISOString().split('T')[0];
+  // Bug 1.3 fix: use IST date
+  const todayStr = getISTDateString(new Date());
 
   const upcomingDuties = await prisma.gateDutyRoster.findMany({
     where: {
@@ -611,6 +613,42 @@ router.delete('/:id', async (req: AuthRequest, res, next) => {
     res.json({ success: true, message: 'Notification dismissed' });
   } catch (error) {
     next(error);
+  }
+});
+
+/**
+ * POST /api/v1/notifications/test-push
+ * Dispatches a live test push notification to the caller's registered device.
+ */
+router.post('/test-push', async (req: AuthRequest, res, next) => {
+  try {
+    const user = req.user!;
+    const dbUser = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { id: true, fullName: true, fcmToken: true }
+    });
+
+    if (!dbUser?.fcmToken) {
+      return res.status(400).json({
+        success: false,
+        error: 'No FCM device token registered for your account. Please log in through the mobile app to sync your device token.'
+      });
+    }
+
+    const { sendDirectPush } = await import('../lib/pushService');
+    const ok = await sendDirectPush(dbUser.fcmToken, {
+      title: '🔔 LC Platform Test Alert',
+      body: `Hello ${dbUser.fullName}, your device is successfully connected to real-time railway alerts!`,
+      data: { type: 'TEST_PUSH', timestamp: new Date().toISOString() }
+    }, dbUser.id);
+
+    if (ok) {
+      res.json({ success: true, message: 'Test push notification dispatched successfully' });
+    } else {
+      res.status(500).json({ success: false, error: 'Failed to deliver push notification via FCM' });
+    }
+  } catch (err: any) {
+    next(err);
   }
 });
 

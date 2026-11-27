@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../config.dart';
 import 'face_enrollment_screen.dart';
 import 'live_face_camera_screen.dart';
@@ -33,19 +34,232 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
   bool _isInsideGeofence = false;
   String _locationStatusText = 'Fetching GPS location...';
   int _failedAttemptsCount = 0;
+  int _offlineQueueCount = 0;
 
   @override
   void initState() {
     super.initState();
     _fetchDutyAndLocation();
+    _checkOfflineQueueCount();
+    _syncOfflineQueue();
+  }
+
+  Future<void> _checkOfflineQueueCount() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('offline_attendance_queue');
+      if (raw != null) {
+        final List<dynamic> list = json.decode(raw);
+        if (mounted) setState(() => _offlineQueueCount = list.length);
+      } else {
+        if (mounted) setState(() => _offlineQueueCount = 0);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveOfflinePunch(String type, XFile? photo) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('offline_attendance_queue');
+      List<dynamic> list = raw != null ? json.decode(raw) : [];
+
+      String? base64Photo;
+      if (photo != null) {
+        final bytes = await photo.readAsBytes();
+        base64Photo = base64Encode(bytes);
+      }
+
+      final punch = {
+        'id': 'offline_${DateTime.now().millisecondsSinceEpoch}',
+        'type': type,
+        'latitude': _currentPosition?.latitude ?? 25.5941,
+        'longitude': _currentPosition?.longitude ?? 85.1376,
+        'accuracyMeters': _currentPosition?.accuracy ?? 5.0,
+        'isMockedLocation': _currentPosition?.isMocked ?? false,
+        'rosterId': _dutyData?['roster']?['id'],
+        'gateId': _dutyData?['targetLocation']?['type'] == 'GATE' ? _dutyData?['targetLocation']?['id'] : null,
+        'stationId': _dutyData?['targetLocation']?['type'] == 'STATION' ? _dutyData?['targetLocation']?['id'] : null,
+        'isSubstitute': _dutyData?['roster']?['isSubstitute'] == true,
+        'rosteredUserId': _dutyData?['roster']?['originalGateman']?['id'],
+        // Bug 1.3 fix: send UTC ISO string so server parses timezone correctly (+5:30 offset)
+        'clientRecordedAt': DateTime.now().toUtc().toIso8601String(),
+        'imageBase64': base64Photo,
+      };
+
+      list.add(punch);
+      await prefs.setString('offline_attendance_queue', json.encode(list));
+
+      if (mounted) {
+        setState(() {
+          _offlineQueueCount = list.length;
+          if (_dutyData != null) {
+            _dutyData!['dutyStatus'] = type == 'CHECK_IN' ? 'ON_DUTY' : 'COMPLETED';
+          }
+        });
+        await _showOfflinePunchSuccessDialog(type);
+      }
+    } catch (e) {
+      debugPrint('Error saving offline punch: $e');
+    }
+  }
+
+  Future<void> _syncOfflineQueue() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('offline_attendance_queue');
+      if (raw == null || raw.isEmpty) return;
+
+      final List<dynamic> list = json.decode(raw);
+      if (list.isEmpty) return;
+
+      final res = await http.post(
+        Uri.parse('$baseUrl/attendance/sync-offline'),
+        headers: {
+          'Authorization': 'Bearer ${widget.token}',
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({'punches': list}),
+      );
+
+      if (res.statusCode == 200) {
+        // Bug 1.9 fix: only remove punches that succeeded on the server; preserve failed ones
+        final decoded = json.decode(res.body);
+        final resultsList = (decoded is Map && decoded['results'] is List)
+            ? decoded['results'] as List
+            : <dynamic>[];
+
+        final remaining = <dynamic>[];
+        int syncedCount = 0;
+        for (int i = 0; i < list.length; i++) {
+          final ok = i < resultsList.length &&
+              resultsList[i] is Map &&
+              resultsList[i]['success'] == true;
+          if (ok) {
+            syncedCount++;
+          } else {
+            remaining.add(list[i]);
+          }
+        }
+
+        if (remaining.isEmpty) {
+          await prefs.remove('offline_attendance_queue');
+        } else {
+          await prefs.setString('offline_attendance_queue', json.encode(remaining));
+        }
+
+        if (mounted) {
+          setState(() => _offlineQueueCount = remaining.length);
+          if (syncedCount > 0) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  remaining.isEmpty
+                      ? 'Successfully synced $syncedCount offline attendance punch(es) to headquarters!'
+                      : 'Synced $syncedCount punch(es); ${remaining.length} failed validation and remain queued.',
+                ),
+                backgroundColor: remaining.isEmpty ? const Color(0xFF16A34A) : const Color(0xFFD97706),
+              ),
+            );
+            _fetchDutyAndLocation();
+          }
+        }
+      }
+    } catch (_) {
+      // Still offline, preserve queue for future sync
+    }
+  }
+
+  Future<void> _showOfflinePunchSuccessDialog(String type) async {
+    final isCheckIn = type == 'CHECK_IN';
+    final now = DateTime.now();
+    final timeStr = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')} IST';
+
+    return showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.cloud_done_rounded, color: Color(0xFF0284C7), size: 28),
+            const SizedBox(width: 10),
+            Text(
+              isCheckIn ? 'Check-In Saved (Offline)' : 'Check-Out Saved (Offline)',
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Your shift ${isCheckIn ? 'check-in' : 'check-out'} was recorded in Remote Cabin Offline Mode.',
+              style: const TextStyle(fontSize: 13.5, color: Colors.black87),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0F9FF),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFBAE6FD)),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Recorded Timestamp:', style: TextStyle(fontSize: 12.5, color: Colors.black54)),
+                      Text(timeStr, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Color(0xFF0369A1))),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Geofence Verification:', style: TextStyle(fontSize: 12.5, color: Colors.black54)),
+                      Text('Within Gate Cabin', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Color(0xFF15803D))),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Cloud Sync Status:', style: TextStyle(fontSize: 12.5, color: Colors.black54)),
+                      Text('Queued for Auto-Sync', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Color(0xFFD97706))),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Your original punch timestamp is securely preserved. You will not be marked late due to remote cellular signal delays.',
+              style: TextStyle(fontSize: 11.5, color: Colors.black54, fontStyle: FontStyle.italic),
+            ),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0284C7),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Acknowledge & Continue', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _fetchDutyAndLocation() async {
     setState(() => _isLoading = true);
-    await Future.wait([
-      _fetchActiveDuty(),
-      _determinePositionAndDistance(),
-    ]);
+    // Bug 1.9 fix: fetch active duty first so targetLocation & allowedRadius are ready before GPS distance check
+    await _fetchActiveDuty();
+    await _determinePositionAndDistance();
     if (mounted) setState(() => _isLoading = false);
   }
 
@@ -106,9 +320,31 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
         return;
       }
 
-      final pos = await Geolocator.getCurrentPosition(
+      // High-Accuracy Multi-Fix Sampling (Eliminates metal cabin GPS multipath jitter)
+      List<Position> fixes = [];
+      for (int i = 0; i < 2; i++) {
+        try {
+          final p = await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 4)),
+          );
+          fixes.add(p);
+          if (i == 0) await Future.delayed(const Duration(milliseconds: 400));
+        } catch (_) {}
+      }
+
+      final Position pos = fixes.isNotEmpty ? fixes.last : await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
       );
+
+      if (pos.isMocked) {
+        if (mounted) {
+          setState(() {
+            _locationStatusText = 'Mock / Fake GPS detected! Simulated locations blocked.';
+            _isInsideGeofence = false;
+          });
+        }
+        return;
+      }
 
       if (!mounted) return;
 
@@ -133,15 +369,15 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
           _distanceMeters = dist;
           _isInsideGeofence = inside;
           _locationStatusText = inside
-              ? '${dist.round()}m from target (Inside ${allowedRadius.round()}m perimeter)'
+              ? '${dist.round()}m from target (Inside ${allowedRadius.round()}m cabin perimeter)'
               : '${dist.round()}m from target (${allowedRadius.round()}m limit exceeded)';
         });
       } else {
-        // Fallback default
+        // Bug 1.9 fix: never silently pass geofence when _dutyData or targetLocation is unavailable
         setState(() {
-          _isInsideGeofence = true;
-          _distanceMeters = 15.0;
-          _locationStatusText = 'Location verified within assigned jurisdiction';
+          _isInsideGeofence = false;
+          _distanceMeters = null;
+          _locationStatusText = 'Duty location unavailable — tap refresh to retry';
         });
       }
     } catch (e) {
@@ -169,9 +405,10 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
     }
 
     // 3. Open Live In-App Camera with Oval Face Scanner Overlay
+    XFile? photo;
     try {
       final isCheckIn = type == 'CHECK_IN';
-      final XFile? photo = await Navigator.push<XFile?>(
+      photo = await Navigator.push<XFile?>(
         context,
         MaterialPageRoute(
           builder: (_) => LiveFaceCameraScreen(
@@ -196,6 +433,14 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
 
       if (_dutyData?['roster']?['id'] != null) {
         request.fields['rosterId'] = _dutyData!['roster']['id'].toString();
+      }
+      if (_dutyData?['roster']?['isSubstitute'] == true) {
+        request.fields['isSubstitute'] = 'true';
+        if (_dutyData?['roster']?['originalGateman']?['id'] != null) {
+          request.fields['rosteredUserId'] = _dutyData!['roster']['originalGateman']['id'].toString();
+        }
+        request.fields['substituteType'] = 'MUTUAL_SWAP';
+        request.fields['substituteReason'] = 'Relieving for ${_dutyData?['roster']?['originalGateman']?['fullName'] ?? 'scheduled gateman'}';
       }
       if (_dutyData?['targetLocation']?['id'] != null) {
         if (_dutyData!['targetLocation']['type'] == 'GATE') {
@@ -240,9 +485,19 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        final errStr = e.toString().toLowerCase();
+        if (e is SocketException ||
+            errStr.contains('socketexception') ||
+            errStr.contains('connection refused') ||
+            errStr.contains('clientexception') ||
+            errStr.contains('failed host lookup') ||
+            errStr.contains('timeout')) {
+          await _saveOfflinePunch(type, photo);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+          );
+        }
       }
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
@@ -272,7 +527,7 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
           children: [
             Text(
               isCheckIn
-                  ? 'Your biometric shift check-in has been validated by Amazon Rekognition.'
+                  ? 'Your biometric shift check-in has been validated successfully.'
                   : 'Your shift check-out has been safely recorded. Duty completed.',
               style: const TextStyle(fontSize: 13.5, color: Colors.black87),
             ),
@@ -290,7 +545,7 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Text('Biometric Match:', style: TextStyle(fontSize: 12.5, color: Colors.black54)),
-                      Text('$score% (Rekognition)', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Color(0xFF15803D))),
+                      Text('$score% (Verified)', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Color(0xFF15803D))),
                     ],
                   ),
                   const SizedBox(height: 6),
@@ -379,7 +634,8 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
             TextButton(
               onPressed: () {
                 Navigator.pop(ctx);
-                _openManualFallbackSheet('CHECK_IN');
+                final fallbackType = (_dutyData?['dutyStatus'] == 'ON_DUTY') ? 'CHECK_OUT' : 'CHECK_IN';
+                _openManualFallbackSheet(fallbackType);
               },
               child: const Text('Manual Fallback Request', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
             ),
@@ -661,9 +917,19 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        final errStr = e.toString().toLowerCase();
+        if (e is SocketException ||
+            errStr.contains('socketexception') ||
+            errStr.contains('connection refused') ||
+            errStr.contains('clientexception') ||
+            errStr.contains('failed host lookup') ||
+            errStr.contains('timeout')) {
+          await _saveOfflinePunch(type, photo);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+          );
+        }
       }
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
@@ -820,6 +1086,81 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
             roster != null ? '${roster['startTime']} to ${roster['endTime']}' : 'Timings according to Duty Roster',
             style: const TextStyle(fontSize: 14, color: Color(0xFF475569), fontWeight: FontWeight.w500),
           ),
+          if (roster?['isSubstitute'] == true && roster?['originalGateman'] != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEFF6FF),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFBFDBFE)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.swap_horiz_rounded, size: 16, color: Color(0xFF1D4ED8)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Reliever Duty: Shift swapped from ${roster['originalGateman']['fullName']}',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1D4ED8)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_dutyData?['handoverContext'] != null) ...[
+            const SizedBox(height: 8),
+            () {
+              final hc = _dutyData!['handoverContext'];
+              final isRelieverIn = hc['isRelieverCheckedIn'] == true;
+              return Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: isRelieverIn ? const Color(0xFFF0FDF4) : const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: isRelieverIn ? const Color(0xFFBBF7D0) : const Color(0xFFFDE68A)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      isRelieverIn ? Icons.handshake_rounded : Icons.warning_amber_rounded,
+                      size: 18,
+                      color: isRelieverIn ? const Color(0xFF15803D) : const Color(0xFFB45309),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isRelieverIn
+                                ? 'Shift Handover Ready: Reliever Checked In'
+                                : 'Handover Alert: Incoming Reliever Pending',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: isRelieverIn ? const Color(0xFF15803D) : const Color(0xFFB45309),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            isRelieverIn
+                                ? '${hc['reliever']?['fullName']} is on site and checked in at ${_formatAttendanceTime(hc['relieverCheckInTime'])}.'
+                                : 'Next shift (${hc['shiftName']}): Reliever ${hc['reliever']?['fullName'] ?? 'Staff'} has not checked in yet.',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isRelieverIn ? const Color(0xFF166534) : const Color(0xFF92400E),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }(),
+          ],
           const Divider(height: 20),
           Row(
             children: [
@@ -918,6 +1259,36 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
               color: _isInsideGeofence ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
             ),
           ),
+          if (_offlineQueueCount > 0) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF3C7),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: const Color(0xFFFDE68A)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.cloud_upload_outlined, color: Color(0xFFB45309), size: 16),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '$_offlineQueueCount punch(es) saved in offline cabin mode.',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: _syncOfflineQueue,
+                    child: const Text(
+                      'Sync Now',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF0284C7), decoration: TextDecoration.underline),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -930,7 +1301,7 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
           children: [
             CircularProgressIndicator(color: Color(0xFF0D47A1)),
             SizedBox(height: 12),
-            Text('Verifying biometric facial vectors with Amazon Rekognition...', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+            Text('Verifying biometric facial identity...', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
           ],
         ),
       );
@@ -1028,7 +1399,10 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
             ),
             icon: const Icon(Icons.send_rounded, size: 16),
             label: const Text('Submit Manual Attendance Request', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-            onPressed: () => _openManualFallbackSheet('CHECK_IN'),
+            onPressed: () {
+              final fallbackType = (_dutyData?['dutyStatus'] == 'ON_DUTY') ? 'CHECK_OUT' : 'CHECK_IN';
+              _openManualFallbackSheet(fallbackType);
+            },
           ),
         ],
       ),

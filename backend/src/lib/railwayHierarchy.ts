@@ -1,15 +1,15 @@
 import { PrismaClient } from '@prisma/client';
 
 export type DepartmentType = 'Operations' | 'Engineering';
-export type DesignationLevel = 'DIVISIONAL' | 'SECTION' | 'STATION' | 'GATE';
+export type DesignationLevel = 'ZONAL' | 'DIVISIONAL' | 'SECTION' | 'STATION' | 'GATE';
 
 export interface DesignationConfig {
   name: string;
   department: DepartmentType;
-  seniority: number; // 1 = highest rank in department
+  seniority: number; // 0 = Zonal executive, 1 = highest rank in division
   level: DesignationLevel;
   maxGates?: number; // Exactly 1 for Gateman
-  immediateSuperior: string | null; // null for Senior DOM / Senior DEN (governance approval)
+  immediateSuperior: string | null; // null for General Manager (governance approval)
   description: string;
   defaultRoleName: string;
   defaultModuleSlugs: string[];
@@ -44,15 +44,25 @@ export function isDeveloperUser(user: any): boolean {
 
 export const DESIGNATIONS: Record<string, DesignationConfig> = {
   // ==========================================
-  // OPERATIONS DEPARTMENT
-  // Senior DOM -> DOM -> ADOM/AOM -> Station Master
+  // OPERATIONS DEPARTMENT (Apex & Traffic)
+  // General Manager (-1 - Apex Zonal) -> Senior DOM (1) -> DOM (2) -> ADOM/AOM (3) -> Station Master (4)
   // ==========================================
+  'General Manager': {
+    name: 'General Manager',
+    department: 'Operations',
+    seniority: -1,
+    level: 'ZONAL',
+    immediateSuperior: null,
+    description: 'General Manager / GM (Apex Zonal Executive)',
+    defaultRoleName: 'General Manager',
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
+  },
   'Senior DOM': {
     name: 'Senior DOM',
     department: 'Operations',
     seniority: 1,
     level: 'DIVISIONAL',
-    immediateSuperior: null,
+    immediateSuperior: 'General Manager',
     description: 'Senior Divisional Operations Manager (Divisional-level officer)',
     defaultRoleName: 'Senior DOM',
     defaultModuleSlugs: ['lc-gates', 'reports', 'cluster', 'manage-users']
@@ -90,14 +100,24 @@ export const DESIGNATIONS: Record<string, DesignationConfig> = {
 
   // ==========================================
   // ENGINEERING DEPARTMENT
-  // Senior DEN (1) -> DEN (2) -> ADEN (3) -> CPWI (4) -> PWI (5) -> Restkeeper (6) -> Gateman (7)
+  // Principal Chief Engineer (0 - Zonal) -> Senior DEN (1) -> DEN (2) -> ADEN (3) -> CPWI (4) -> PWI (5) -> Restkeeper (6) -> Gateman (7)
   // ==========================================
+  'Principal Chief Engineer': {
+    name: 'Principal Chief Engineer',
+    department: 'Engineering',
+    seniority: 0,
+    level: 'ZONAL',
+    immediateSuperior: 'General Manager',
+    description: 'Principal Chief Engineer / PCE (Zonal Head of Engineering)',
+    defaultRoleName: 'Principal Chief Engineer',
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
+  },
   'Senior DEN': {
     name: 'Senior DEN',
     department: 'Engineering',
     seniority: 1,
     level: 'DIVISIONAL',
-    immediateSuperior: null,
+    immediateSuperior: 'Principal Chief Engineer',
     description: 'Senior Divisional Engineer (Divisional-level Department Admin)',
     defaultRoleName: 'Senior DEN',
     defaultModuleSlugs: ['lc-gates', 'reports', 'cluster', 'manage-users']
@@ -185,6 +205,12 @@ export function getDesignationConfig(name?: string | null): DesignationConfig | 
   const clean = name.trim().toLowerCase();
   for (const [key, cfg] of Object.entries(DESIGNATIONS)) {
     if (key.toLowerCase() === clean) return cfg;
+    if (clean === 'general manager' || clean === 'gm') {
+      if (key === 'General Manager') return cfg;
+    }
+    if (clean === 'principal chief engineer' || clean === 'principle chief engineer' || clean === 'pce') {
+      if (key === 'Principal Chief Engineer') return cfg;
+    }
     if (clean === 'adom' || clean === 'aom' || clean === 'adom/aom') {
       if (key === 'ADOM/AOM') return cfg;
     }
@@ -290,8 +316,8 @@ export function canApproveRequest(approver: any, request: any, approverGateIds: 
     };
   }
 
-  // Department must match
-  if (approverCfg.department !== targetCfg.department) {
+  // Department must match (except General Manager who has apex authority over both Engineering and Operations)
+  if (approverCfg.name !== 'General Manager' && approverCfg.department !== targetCfg.department) {
     return {
       allowed: false,
       reason: `Approver department (${approverCfg.department}) does not match applicant department (${targetCfg.department}).`
@@ -306,7 +332,8 @@ export function canApproveRequest(approver: any, request: any, approverGateIds: 
     };
   }
 
-  if (targetDivision && approver.division && targetDivision.toLowerCase() !== approver.division.toLowerCase()) {
+  // Division check: Zonal officers (GM, PCE) oversee all divisions in the zone
+  if (approverCfg.level !== 'ZONAL' && targetDivision && approver.division && targetDivision.toLowerCase() !== approver.division.toLowerCase()) {
     return {
       allowed: false,
       reason: `Approver division (${approver.division}) does not match applicant division (${targetDivision}).`
@@ -403,8 +430,8 @@ export function canAssignRole(
     };
   }
 
-  // Department check: Approver cannot assign roles in another department
-  if (approverCfg.department !== targetCfg.department) {
+  // Department check: Approver cannot assign roles in another department (General Manager has apex authority over both)
+  if (approverCfg.name !== 'General Manager' && approverCfg.department !== targetCfg.department) {
     return {
       allowed: false,
       reason: `Department violation: You belong to ${approverCfg.department} and cannot assign roles in ${targetCfg.department}.`
@@ -435,8 +462,9 @@ export function getAllowedRoleNamesForApprover(approver: any): string[] {
   const approverCfg = getDesignationConfig(approverDesigName);
   if (!approverCfg) return [];
 
+  const isGM = approverCfg.name === 'General Manager';
   return Object.values(DESIGNATIONS)
-    .filter(d => d.department === approverCfg.department && d.seniority > approverCfg.seniority)
+    .filter(d => (isGM || d.department === approverCfg.department) && d.seniority > approverCfg.seniority)
     .map(d => d.defaultRoleName);
 }
 
@@ -479,9 +507,11 @@ export async function buildUserManagementWhereClause(viewer: any, prisma: Prisma
     return { id: -1 };
   }
 
-  // Find all subordinate designations in the SAME department with strictly lower rank (seniority > viewerCfg.seniority)
+  // Find all subordinate designations in the department with strictly lower rank (seniority > viewerCfg.seniority)
+  // General Manager has apex oversight over BOTH Operations and Engineering departments
+  const isGM = viewerCfg.name === 'General Manager';
   const subordinateConfigs = Object.values(DESIGNATIONS).filter(
-    d => d.department === viewerCfg.department && d.seniority > viewerCfg.seniority
+    d => (isGM || d.department === viewerCfg.department) && d.seniority > viewerCfg.seniority
   );
 
   if (subordinateConfigs.length === 0) {
@@ -490,11 +520,11 @@ export async function buildUserManagementWhereClause(viewer: any, prisma: Prisma
 
   const subordinateNames = subordinateConfigs.map(d => d.name);
 
-  // Exclude self, exclude Developer, restrict to viewer's department, and restrict to subordinate designations
+  // Exclude self, exclude Developer, restrict to viewer's department (unless GM), and restrict to subordinate designations
   const baseConditions: any[] = [
     { id: { not: effectiveViewer.id } },
     { role: { name: { not: 'Developer' } } },
-    { department: { equals: viewerCfg.department, mode: 'insensitive' } },
+    ...(!isGM ? [{ department: { equals: viewerCfg.department, mode: 'insensitive' } }] : []),
     {
       OR: [
         { designation: { in: subordinateNames } },
@@ -504,7 +534,17 @@ export async function buildUserManagementWhereClause(viewer: any, prisma: Prisma
   ];
 
   // Geographical jurisdiction filtering
-  if (viewerCfg.level === 'DIVISIONAL' || viewerCfg.level === 'SECTION') {
+  if (viewerCfg.level === 'ZONAL') {
+    const viewerZone = effectiveViewer.zone || effectiveViewer.station?.zone;
+    if (viewerZone) {
+      baseConditions.push({
+        OR: [
+          { zone: { equals: viewerZone, mode: 'insensitive' } },
+          { station: { zone: { equals: viewerZone, mode: 'insensitive' } } }
+        ]
+      });
+    }
+  } else if (viewerCfg.level === 'DIVISIONAL' || viewerCfg.level === 'SECTION') {
     const viewerDivision = effectiveViewer.division || effectiveViewer.station?.division;
     const viewerZone = effectiveViewer.zone || effectiveViewer.station?.zone;
 
@@ -611,6 +651,20 @@ export async function buildUserGateWhereClause(user: any, prisma: PrismaClient):
 
   const desig = getDesignationConfig(effectiveUser.designation) || getDesignationConfig(effectiveUser.role?.name || effectiveUser.role);
 
+  // 0. Zonal-level role (General Manager, Principal Chief Engineer): All gates across their Zone
+  if (desig?.level === 'ZONAL') {
+    const userZone = effectiveUser.zone || effectiveUser.station?.zone;
+    if (userZone) {
+      return {
+        OR: [
+          { zone: { equals: userZone, mode: 'insensitive' } },
+          { station: { zone: { equals: userZone, mode: 'insensitive' } } }
+        ]
+      };
+    }
+    return {}; // All gates if no specific zone constraint
+  }
+
   // 1. Gate-level role (Gateman): STRICTLY their assigned gate(s)
   if (desig?.level === 'GATE') {
     if (assignedGateIds.length === 0) return { id: -1 }; // No access until assigned
@@ -630,7 +684,17 @@ export async function buildUserGateWhereClause(user: any, prisma: PrismaClient):
     return { id: -1 };
   }
 
-  // 3. Section supervisors (PWI, CPWI) & Divisional officers (Senior DOM, DOM, ADOM, Senior DEN, DEN, ADEN):
+  // 3. Section supervisors (PWI, CPWI): Priority = explicit assignedGates -> stationId -> division/zone
+  if (desig?.level === 'SECTION') {
+    if (assignedGateIds.length > 0) {
+      return { id: { in: assignedGateIds } };
+    }
+    if (effectiveUser.stationId) {
+      return { stationId: effectiveUser.stationId };
+    }
+  }
+
+  // 4. Divisional officers (Senior DOM, DOM, ADOM, Senior DEN, DEN, ADEN) & SECTION fallback without gates/station:
   if (desig?.level === 'SECTION' || desig?.level === 'DIVISIONAL') {
     const userDivision = effectiveUser.division || effectiveUser.station?.division;
     const userZone = effectiveUser.zone || effectiveUser.station?.zone;
@@ -706,6 +770,15 @@ export function normalizeJurisdictionString(str?: string | null): string {
     .trim();
 }
 
+export interface GateAlertPushRecipient {
+  userId: number;
+  fullName: string;
+  fcmToken: string;
+  designation: string | null;
+  department: string | null;
+  reason: string;
+}
+
 export interface GateAlertRecipients {
   gate: {
     id: number;
@@ -733,6 +806,7 @@ export interface GateAlertRecipients {
     department: string | null;
     reason: string;
   }>;
+  pushRecipients: Array<GateAlertPushRecipient>;
   matchedUsers: any[];
 }
 
@@ -759,6 +833,28 @@ function doesUserMatchGateJurisdiction(
   if (level === 'STATION') {
     if (assignedGateIds.includes(gate.id)) return 'Assigned Gate (Station Level)';
     if (u.stationId && gate.stationId && u.stationId === gate.stationId) return 'Station Jurisdiction Match';
+    return null;
+  }
+
+  // Zonal-level officers (General Manager, Principal Chief Engineer): match Zone
+  if (level === 'ZONAL') {
+    if (u.zone && normGateZone && normalizeJurisdictionString(u.zone) === normGateZone) {
+      return 'Zonal Jurisdiction Match';
+    }
+    return null;
+  }
+
+  // Section-level officers (PWI, CPWI): Priority = explicit assignedGates -> stationId -> division (never cross-division Zonal)
+  if (level === 'SECTION') {
+    if (assignedGateIds.length > 0) {
+      return assignedGateIds.includes(gate.id) ? 'Assigned Gate (Section Level)' : null;
+    }
+    if (u.stationId) {
+      return gate.stationId === u.stationId ? 'Station Jurisdiction Match' : null;
+    }
+    if (u.division && normGateDivision && normalizeJurisdictionString(u.division) === normGateDivision) {
+      return 'Section/Divisional Jurisdiction Match';
+    }
     return null;
   }
 
@@ -905,6 +1001,7 @@ export async function resolveGateAlertRecipients(
       fullName: true,
       email: true,
       mobile: true,
+      fcmToken: true,
       department: true,
       designation: true,
       zone: true,
@@ -926,15 +1023,52 @@ export async function resolveGateAlertRecipients(
     }
   }
 
-  // 3. Partition and deduplicate SMS and Email recipients
+  // 3. Partition and deduplicate SMS, Email, and FCM Push recipients
   const smsRecipientsMap = new Map<string, any>();
   const emailRecipientsMap = new Map<string, any>();
+  // Deduplicate strictly by fcmToken string so a single physical device never receives duplicate pushes
+  const pushRecipientsMap = new Map<string, GateAlertPushRecipient>();
 
   for (const item of matchedUsers) {
     const u = item.user;
+    const roleOrDesig = (u.designation || u.role?.name || '').trim().toLowerCase();
 
-    // Clean and validate 10-digit mobile
-    if (u.mobile) {
+    // Check if user is a Station Master
+    const isStationMaster =
+      roleOrDesig.includes('station master') ||
+      roleOrDesig === 'sm' ||
+      roleOrDesig === 'station manager';
+
+    // Verify the gate is strictly under this Station Master's station (or assigned)
+    const isGateUnderStation =
+      (u.stationId && gate.stationId && u.stationId === gate.stationId) ||
+      (Array.isArray(u.assignedGates) && u.assignedGates.some((ag: any) => ag.gateId === gate.id));
+
+    // Both Push Notification and SMS are strictly restricted to Station Masters overseeing this gate's station.
+    // All other roles (GM, PCE, Sr. DEN, DEN, ADEN, Sr. DOM, DOM, ADOM, PWI, Gatemen, Devs) use In-App Notifications only.
+    const isEligibleForStationMasterAlerts = isStationMaster && isGateUnderStation;
+
+    // -------------------------------------------------------------------------
+    // Channel 1: FCM Push Notification (STRICTLY Station Master of this Gate's Station)
+    // -------------------------------------------------------------------------
+    if (isEligibleForStationMasterAlerts && u.fcmToken && typeof u.fcmToken === 'string' && u.fcmToken.trim().length > 10) {
+      const cleanToken = u.fcmToken.trim();
+      if (!pushRecipientsMap.has(cleanToken)) {
+        pushRecipientsMap.set(cleanToken, {
+          userId: u.id,
+          fullName: u.fullName,
+          fcmToken: cleanToken,
+          designation: u.designation || u.role?.name || null,
+          department: u.department || null,
+          reason: item.reason
+        });
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Channel 2: SMS Alert (STRICTLY Station Master of this Gate's Station)
+    // -------------------------------------------------------------------------
+    if (isEligibleForStationMasterAlerts && u.mobile) {
       const rawDigits = u.mobile.replace(/\D/g, '');
       let cleanPhone = '';
       if (rawDigits.length === 10) {
@@ -956,20 +1090,12 @@ export async function resolveGateAlertRecipients(
       }
     }
 
-    // Clean and validate RFC email
-    if (u.email) {
-      const cleanEmail = u.email.trim().toLowerCase();
-      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) && !emailRecipientsMap.has(cleanEmail)) {
-        emailRecipientsMap.set(cleanEmail, {
-          userId: u.id,
-          fullName: u.fullName,
-          email: cleanEmail,
-          designation: u.designation || u.role?.name || null,
-          department: u.department || null,
-          reason: item.reason
-        });
-      }
-    }
+    // -------------------------------------------------------------------------
+    // Channel 3: Email Alert (DISABLED for Gate State Transitions)
+    // Email alerts for gate transitions are removed per admin request.
+    // The email infrastructure is reserved for other specialized workflows.
+    // -------------------------------------------------------------------------
+    // Gate state emails disabled; emailRecipientsMap remains empty.
   }
 
   return {
@@ -985,6 +1111,7 @@ export async function resolveGateAlertRecipients(
     },
     smsRecipients: Array.from(smsRecipientsMap.values()),
     emailRecipients: Array.from(emailRecipientsMap.values()),
+    pushRecipients: Array.from(pushRecipientsMap.values()),
     matchedUsers
   };
 }

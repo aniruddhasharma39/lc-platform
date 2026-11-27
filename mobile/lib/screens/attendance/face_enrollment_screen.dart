@@ -52,6 +52,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
 
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
+        if (!mounted) return;
         setState(() {
           _isEnrolled = data['isFaceEnrolled'] == true;
           _enrolledAt = data['faceEnrolledAt'];
@@ -119,6 +120,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
         final confidence = data['confidence'] ?? 99.0;
 
         await _showSuccessDialog(confidence);
+        if (!mounted) return;
         widget.onEnrollmentComplete?.call();
         await _fetchEnrollmentStatus();
       } else {
@@ -153,7 +155,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Your facial profile has been indexed in Amazon Rekognition and locked for official shift attendance.',
+              'Your facial profile has been securely indexed and verified for official shift attendance.',
               style: TextStyle(fontSize: 14, color: Colors.black87),
             ),
             const SizedBox(height: 14),
@@ -183,7 +185,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
             ),
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.pop(context, true); // Return success to caller
+              if (mounted) Navigator.pop(context, true); // Return success to caller
             },
             child: const Text('Proceed to Duty Console', style: TextStyle(color: Colors.white)),
           ),
@@ -448,7 +450,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
                               CircularProgressIndicator(color: Colors.cyan),
                               SizedBox(height: 16),
                               Text(
-                                'Analyzing facial features with Amazon Rekognition...',
+                                'Analyzing facial features & biometrics...',
                                 style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
                               ),
                             ],
@@ -613,7 +615,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    'Amazon Rekognition Index Verified',
+                    'Biometric Feature Profile Verified',
                     style: TextStyle(fontSize: 13, color: Color(0xFF388E3C)),
                   ),
                   const Divider(height: 24),
@@ -622,7 +624,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
                   _buildDetailRow('Designation', widget.user['designation'] ?? 'Gateman'),
                   _buildDetailRow('Confidence', '${_enrollConfidence ?? 99.0}%'),
                   if (_faceId != null)
-                    _buildDetailRow('Rekognition FaceId', _faceId!.length > 18 ? '${_faceId!.substring(0, 16)}...' : _faceId!),
+                    _buildDetailRow('Biometric Identifier', _faceId!.length > 18 ? '${_faceId!.substring(0, 16)}...' : _faceId!),
                   if (_enrolledAt != null)
                     _buildDetailRow('Enrolled On', _enrolledAt!.split('T')[0]),
                   _buildDetailRow('Profile Lock', 'LOCKED (Tamper-Proof)'),

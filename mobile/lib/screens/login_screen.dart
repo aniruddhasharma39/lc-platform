@@ -189,6 +189,10 @@ class _LoginScreenState extends State<LoginScreen> {
 
       final data = json.decode(res.body);
       if (res.statusCode == 200) {
+        if (data['refreshToken'] != null) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('refreshToken', data['refreshToken'].toString());
+        }
         widget.onLogin(data['user'], data['token']);
       } else {
         final err = data['error'] ?? 'Login failed. Please check credentials.';
@@ -371,6 +375,10 @@ class _LoginScreenState extends State<LoginScreen> {
           } else {
             AppFeedback.showSuccess(context, 'Identity verified successfully! Signing in...');
           }
+        }
+        if (data['refreshToken'] != null) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('refreshToken', data['refreshToken'].toString());
         }
         widget.onLogin(data['user'], data['token']);
       } else {

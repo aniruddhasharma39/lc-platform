@@ -1,6 +1,7 @@
 import { prisma } from './prisma';
 import { resolveGateAlertRecipients } from './railwayHierarchy';
 import { checkAndDispatchGateStateEmailAlert, GateEmailAlertOptions } from './emailService';
+import { sendDirectPush } from './pushService';
 
 export { checkAndDispatchGateStateEmailAlert };
 
@@ -200,6 +201,10 @@ export interface GateStateAlertOptions {
   timestamp?: Date;
 }
 
+// Anti-flapping alert debounce: prevents duplicate alerts when hardware sensor chatters/bounces rapidly
+const lastDispatchedAlertTimes = new Map<string, number>();
+const GATE_ALERT_COOLDOWN_MS = 30000; // 30 seconds debounce per gate
+
 /**
  * Checks authorized recipients mapped to this gate/device.
  * Strictly dispatches alerts only when the device is assigned to an LC Gate.
@@ -253,6 +258,17 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
 
   const isMultiMaster = gate.masters.length > 1;
   const effectiveGateId = gate.id;
+
+  // 1b. Check debounce cooldown to prevent spamming notifications during sensor chatter/bounce
+  const cooldownKey = `${effectiveGateId}_${newState}`;
+  const now = Date.now();
+  const lastDispatched = lastDispatchedAlertTimes.get(cooldownKey) || 0;
+  if (now - lastDispatched < GATE_ALERT_COOLDOWN_MS) {
+    const elapsedSec = Math.round((now - lastDispatched) / 1000);
+    console.log(`⏱️ [GATE STATE ALERT] Debounce: Suppressing rapid duplicate alert for Gate #${effectiveGateId} (${newState}). Last sent ${elapsedSec}s ago (Cooldown: ${GATE_ALERT_COOLDOWN_MS / 1000}s).`);
+    return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'DEBOUNCE_COOLDOWN', emailResults: [] };
+  }
+  lastDispatchedAlertTimes.set(cooldownKey, now);
   // Use Master Serial (e.g. LC-47-01) when multiple masters exist on a single gate so DLT variable identifies which unit moved
   const smsIdentifier = (isMultiMaster && resolvedMasterSerial) ? resolvedMasterSerial : gate.lcNumber;
   const effectiveLcNumber = gate.lcNumber;
@@ -262,6 +278,29 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
   const recipientsData = await resolveGateAlertRecipients(effectiveGateId, prisma);
 
   const smsRecipients = recipientsData?.smsRecipients || [];
+  const pushRecipients = recipientsData?.pushRecipients || [];
+
+  // Dispatch FCM Push Notifications in parallel to all authorized users with mobile app installed
+  let dispatchedPushCount = 0;
+  if (pushRecipients.length > 0) {
+    console.log(`📱 [GATE STATE ALERT] Dispatching FCM Push Notifications to ${pushRecipients.length} authorized device(s)...`);
+    for (const pr of pushRecipients) {
+      sendDirectPush(pr.fcmToken, {
+        title: `🚨 LC Gate ${smsIdentifier} ${newState}`,
+        body: `Level Crossing ${smsIdentifier} status changed to ${newState} at ${dateTimeStr}. Automated safety alert.`,
+        data: {
+          gateId: String(effectiveGateId),
+          lcNumber: String(smsIdentifier),
+          status: String(newState),
+          type: 'GATE_STATE_ALERT'
+        }
+      }, pr.userId).then(ok => {
+        if (ok) dispatchedPushCount++;
+      }).catch(err => {
+        console.warn(`[GATE STATE ALERT] FCM push failed for user ${pr.userId} (${pr.fullName}):`, err?.message || err);
+      });
+    }
+  }
 
   const enrichedEmailOptions: GateEmailAlertOptions = {
     ...options,
@@ -278,6 +317,7 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
     });
     return {
       dispatched: 0,
+      dispatchedPush: dispatchedPushCount,
       dispatchedEmails: emailAlertResult?.dispatched || 0,
       reason: 'NO_ELIGIBLE_APPROVED_USERS',
       emailResults: emailAlertResult?.results || []
@@ -332,6 +372,7 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
 
   return {
     dispatched: results.length,
+    dispatchedPush: dispatchedPushCount,
     dispatchedEmails: emailAlertResult?.dispatched || 0,
     lcNumber: effectiveLcNumber,
     newState,
