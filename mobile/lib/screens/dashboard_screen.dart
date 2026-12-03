@@ -2416,7 +2416,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 title: Text(
                   _cleanedRole.contains('gateman')
                       ? 'My Duty Shifts'
-                      : (_isFieldSupervisor ? 'Gate Duty Roster' : 'Division Duty Roster'),
+                      : 'Gate Roster',
                   style: TextStyle(
                     fontWeight: _currentView == 'duty-roster' ? FontWeight.bold : FontWeight.w500,
                     color: _currentView == 'duty-roster' ? Colors.white : const Color(0xFF1E293B),
@@ -2516,7 +2516,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   tileColor: Colors.transparent,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   title: const Text(
-                    'Gate Staffing Monitor',
+                    'Staff Attendance',
                     style: TextStyle(
                       fontWeight: FontWeight.w500,
                       color: Color(0xFF1E293B),
@@ -2866,7 +2866,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
               const SizedBox(height: 16),
             ],
-
             // Top KPI Metric Cards Grid (6 Metric Tiles)
             Row(
               children: [

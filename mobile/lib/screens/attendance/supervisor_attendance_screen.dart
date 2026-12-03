@@ -17,15 +17,15 @@ class SupervisorAttendanceScreen extends StatefulWidget {
   State<SupervisorAttendanceScreen> createState() => _SupervisorAttendanceScreenState();
 }
 
-class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
-    with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen> {
+  int _activeSection = 0; // 0 = Gates, 1 = Requests
   bool _isLoading = true;
 
   // Station Matrix Data
   List<dynamic> _gateMatrix = [];
   List<dynamic> _stations = [];
   int? _selectedStationId;
+  int? _selectedGateId; // null = All Gates
   String _todayDate = '';
   int _gateCount = 0;
 
@@ -52,14 +52,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: _canApproveReenrollment ? 3 : 2, vsync: this);
     _fetchAllData();
-  }
-
-  @override
-  void dispose() {
-    _tabController.dispose();
-    super.dispose();
   }
 
   Future<void> _fetchAllData() async {
@@ -238,58 +231,68 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
             tooltip: 'Back',
             onPressed: () => Navigator.of(context).pop(),
           ),
-          title: const Text('Gate Staffing & Attendance', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+          title: const Text('Staff Attendance', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
           backgroundColor: const Color(0xFF0D47A1),
           foregroundColor: Colors.white,
           actions: [
             IconButton(
               icon: const Icon(Icons.refresh),
-              tooltip: 'Refresh Matrix',
+              tooltip: 'Refresh',
               onPressed: _fetchAllData,
             ),
           ],
-        bottom: TabBar(
-          controller: _tabController,
-          indicatorColor: const Color(0xFF00E5FF),
-          indicatorWeight: 3,
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white70,
-          labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-          tabs: [
-            Tab(
-              icon: const Icon(Icons.grid_view_rounded, size: 20),
-              text: 'Gate Matrix ($_gateCount)',
-            ),
-            Tab(
-              icon: Badge(
-                isLabelVisible: _pendingRequests.isNotEmpty,
-                label: Text('${_pendingRequests.length}'),
-                child: const Icon(Icons.pending_actions_rounded, size: 20),
-              ),
-              text: 'Pending (${_pendingRequests.length})',
-            ),
-            if (_canApproveReenrollment)
-              Tab(
-                icon: Badge(
-                  isLabelVisible: _pendingReenrollments.isNotEmpty,
-                  label: Text('${_pendingReenrollments.length}'),
-                  child: const Icon(Icons.face_retouching_natural, size: 20),
-                ),
-                text: 'Face Re-Enroll (${_pendingReenrollments.length})',
-              ),
-          ],
         ),
+        body: _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : Column(
+                children: [
+                  _buildSectionSwitcher(),
+                  Expanded(
+                    child: _activeSection == 0 ? _buildMatrixTab() : _buildCombinedRequestsTab(),
+                  ),
+                ],
+              ),
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : TabBarView(
-              controller: _tabController,
-              children: [
-                _buildMatrixTab(),
-                _buildPendingRequestsTab(),
-                if (_canApproveReenrollment) _buildPendingReenrollmentsTab(),
-              ],
+    );
+  }
+
+  Widget _buildSectionSwitcher() {
+    final totalRequests = _pendingRequests.length + (_canApproveReenrollment ? _pendingReenrollments.length : 0);
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      child: Row(
+        children: [
+          _buildSectionPill('Gates ($_gateCount)', 0),
+          const SizedBox(width: 10),
+          _buildSectionPill('Requests ($totalRequests)', 1),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSectionPill(String label, int index) {
+    final selected = _activeSection == index;
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _activeSection = index),
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? const Color(0xFF0D47A1) : const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+              color: selected ? Colors.white : const Color(0xFF475569),
             ),
+          ),
+        ),
       ),
     );
   }
@@ -319,10 +322,48 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
         }).toList(),
         onChanged: (val) {
           if (val != null && val != _selectedStationId) {
-            setState(() => _selectedStationId = val);
+            setState(() {
+              _selectedStationId = val;
+              _selectedGateId = null;
+            });
             _fetchStationMatrix();
           }
         },
+      ),
+    );
+  }
+
+  Widget _buildGateFilter() {
+    if (_gateMatrix.isEmpty) return const SizedBox.shrink();
+    final validGateId = _gateMatrix.any((g) => g['gateId'] == _selectedGateId) ? _selectedGateId : null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: DropdownButtonFormField<int?>(
+        value: validGateId,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: 'LC Gate',
+          isDense: true,
+          filled: true,
+          fillColor: Colors.white,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+        items: [
+          const DropdownMenuItem<int?>(
+            value: null,
+            child: Text('All Gates', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          ),
+          ..._gateMatrix.map((g) {
+            final id = g['gateId'] as int?;
+            final lcNum = g['lcNumber']?.toString() ?? 'LC';
+            final loc = g['locationName']?.toString() ?? '';
+            return DropdownMenuItem<int?>(
+              value: id,
+              child: Text(loc.isNotEmpty ? '$lcNum ($loc)' : lcNum, style: const TextStyle(fontSize: 13)),
+            );
+          }),
+        ],
+        onChanged: (val) => setState(() => _selectedGateId = val),
       ),
     );
   }
@@ -341,7 +382,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
                   children: [
                     Icon(Icons.meeting_room_outlined, size: 54, color: Colors.grey.shade400),
                     const SizedBox(height: 12),
-                    const Text('No LC Gates configured under this station', style: TextStyle(color: Colors.black54, fontSize: 14)),
+                    const Text('No LC Gates under this station', style: TextStyle(color: Colors.black54, fontSize: 14)),
                   ],
                 ),
               ),
@@ -351,13 +392,17 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
       );
     }
 
+    final visibleGates = _selectedGateId == null
+        ? _gateMatrix
+        : _gateMatrix.where((g) => g['gateId'] == _selectedGateId).toList();
+
     // Metric Summary Counters
     int presentCount = 0;
     int lateCount = 0;
     int unstaffedCount = 0;
     int manualCount = 0;
 
-    for (final g in _gateMatrix) {
+    for (final g in visibleGates) {
       final s = (g['currentStatus'] ?? 'UNSTAFFED').toString().toUpperCase();
       if (s == 'PRESENT' || s == 'MANUAL_APPROVED' || s == 'COMPLETED') {
         presentCount++;
@@ -376,6 +421,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
         padding: const EdgeInsets.all(16),
         children: [
           _buildStationSelector(),
+          _buildGateFilter(),
           // KPI Counter Strip
           Row(
             children: [
@@ -383,7 +429,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
               const SizedBox(width: 8),
               _buildMiniMetric('Late', '$lateCount', const Color(0xFFD97706)),
               const SizedBox(width: 8),
-              _buildMiniMetric('Unstaffed', '$unstaffedCount', const Color(0xFFDC2626)),
+              _buildMiniMetric('No Gateman', '$unstaffedCount', const Color(0xFFDC2626)),
               const SizedBox(width: 8),
               _buildMiniMetric('Pending', '$manualCount', const Color(0xFFEA580C)),
             ],
@@ -391,12 +437,12 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
           const SizedBox(height: 16),
 
           Text(
-            'Station Gate Staffing Status ($_todayDate)',
+            'Today • $_todayDate',
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
           ),
           const SizedBox(height: 10),
 
-          ..._gateMatrix.map((gate) => _buildGateMatrixCard(gate)),
+          ...visibleGates.map((gate) => _buildGateMatrixCard(gate)),
         ],
       ),
     );
@@ -474,7 +520,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
         break;
       default:
         statusColor = const Color(0xFFDC2626);
-        statusLabel = 'Unstaffed / Missing';
+        statusLabel = 'No Gateman';
         statusIcon = Icons.error_outline_rounded;
     }
 
@@ -572,17 +618,21 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
     );
   }
 
-  Widget _buildPendingRequestsTab() {
-    if (_pendingRequests.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+  Widget _buildCombinedRequestsTab() {
+    final reenrollList = _canApproveReenrollment ? _pendingReenrollments : const <dynamic>[];
+    if (_pendingRequests.isEmpty && reenrollList.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _fetchAllData,
+        child: ListView(
           children: [
-            Icon(Icons.task_alt_rounded, size: 54, color: Colors.green.shade300),
+            const SizedBox(height: 140),
+            Icon(Icons.task_alt_rounded, size: 52, color: Colors.green.shade300),
             const SizedBox(height: 12),
-            const Text(
-              'All Clear! No pending manual attendance requests.',
-              style: TextStyle(color: Colors.black54, fontSize: 14, fontWeight: FontWeight.w500),
+            const Center(
+              child: Text(
+                'No pending requests',
+                style: TextStyle(color: Colors.black54, fontSize: 14, fontWeight: FontWeight.w600),
+              ),
             ),
           ],
         ),
@@ -590,12 +640,18 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
     }
 
     return RefreshIndicator(
-      onRefresh: _fetchPendingManualRequests,
-      child: ListView.builder(
+      onRefresh: _fetchAllData,
+      child: ListView(
         padding: const EdgeInsets.all(16),
-        itemCount: _pendingRequests.length,
-        itemBuilder: (ctx, idx) {
-          final req = _pendingRequests[idx];
+        children: [
+          ..._pendingRequests.map((req) => _buildManualRequestCard(req)),
+          ...reenrollList.map((req) => _buildReenrollRequestCard(req)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildManualRequestCard(dynamic req) {
           final reqId = req['id'];
           final user = req['user'] ?? {};
           final gate = req['gate'] ?? {};
@@ -820,40 +876,9 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
               ],
             ),
           );
-        },
-      ),
-    );
   }
 
-  Widget _buildPendingReenrollmentsTab() {
-    if (_pendingReenrollments.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.verified_user_outlined, size: 54, color: Colors.green.shade300),
-            const SizedBox(height: 12),
-            const Text(
-              'No Pending Face Re-Enrollment Requests',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF1E293B)),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'All Gateman and Restkeeper biometric profiles are active.',
-              style: TextStyle(color: Colors.black54, fontSize: 12),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return RefreshIndicator(
-      onRefresh: _fetchPendingReenrollments,
-      child: ListView.builder(
-        padding: const EdgeInsets.all(16),
-        itemCount: _pendingReenrollments.length,
-        itemBuilder: (context, index) {
-          final req = _pendingReenrollments[index];
+  Widget _buildReenrollRequestCard(dynamic req) {
           final reqId = req['id'] as int;
           final user = req['user'] ?? {};
           final fullName = user['fullName'] ?? 'Field Staff';
@@ -1022,8 +1047,5 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
               ],
             ),
           );
-        },
-      ),
-    );
   }
 }

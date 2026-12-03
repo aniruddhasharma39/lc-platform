@@ -30,6 +30,7 @@ class PushNotificationService {
   );
 
   static Future<void> initialize() async {
+    if (kIsWeb) return;
     try {
       await Firebase.initializeApp();
 
@@ -102,6 +103,7 @@ class PushNotificationService {
   }
 
   static Future<void> syncTokenWithBackend({String? tokenOverride}) async {
+    if (kIsWeb) return;
     try {
       final token = tokenOverride ?? await _fcm.getToken();
       if (token == null || token.isEmpty) return;
