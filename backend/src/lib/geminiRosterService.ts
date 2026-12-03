@@ -54,9 +54,12 @@ export interface ExtractedStaffAssignment {
 export interface ExtractedRosterJson {
   gate?: {
     lcNumber?: string;
+    zone?: string | null;
+    division?: string | null;
+    section?: string | null;
     stationName?: string;
     stationCode?: string;
-    division?: string;
+    km?: string | null;
   };
   periodType?: RosterPeriodType;
   shiftRegime?: RosterShiftRegime;
@@ -329,7 +332,7 @@ ${regimeHint}
 Extract all details with extreme precision into a JSON object conforming exactly to the schema.
 
 Guidelines:
-1. "gate": Identify LC Gate Number (e.g. "LC-30", "LC-40", "LC-91", "LC-63", "Gate 91"), Station Name (e.g. "Kasu", "Nagothane", "Satara", "Targaon", "Viramgam"), Station Code (e.g. "KASU", "NGTN", "STR", "TAZ", "VG"), and Railway Division.
+1. "gate": Identify LC Gate Number (e.g. "LC-30", "LC-40", "Gate 30"), Railway Zone (e.g. "Central Railway", "Western Railway", "CR", "WR" — NEVER put Zone into "division"), Railway Division ONLY if explicitly printed (e.g. "Mumbai CST", "Pune", "Bhusaval"; if only Zone and Section are printed, set "division" to null), Section if printed (e.g. "PEN-KASU"), Station Name/Code, and KM if printed (e.g. "114/6-7").
 2. "periodType": "DAILY", "WEEKLY", "MONTHLY", or "YEARLY_CYCLICAL".
 3. "shiftRegime": "8_HOUR_3_SHIFT" (Morning 06-14, Evening 14-22, Night 22-06) or "12_HOUR_2_SHIFT" (Day 08-20, Night 20-08 or 07-19, 19-07).
 4. "dateRange":
@@ -364,9 +367,12 @@ Return ONLY raw JSON in this exact structure:
 {
   "gate": {
     "lcNumber": "LC-30",
+    "zone": "Central Railway",
+    "division": "Mumbai CST",
+    "section": "PEN-KASU",
     "stationName": "Kasu",
     "stationCode": "KASU",
-    "division": "Mumbai CST"
+    "km": "114/6-7"
   },
   "periodType": "WEEKLY",
   "shiftRegime": "8_HOUR_3_SHIFT",
@@ -482,51 +488,147 @@ export async function reconcileRosterExtraction(
 ): Promise<ReconciledRosterResult> {
   const warnings: string[] = [];
 
-  // 1. Resolve LC Gate
+  // 1. Resolve LC Gate using composite identity: lcNumber + zone + division
+  const ZONE_ALIASES: Record<string, string> = {
+    cr: 'central railway',
+    'central railway': 'central railway',
+    wr: 'western railway',
+    'western railway': 'western railway',
+    sr: 'southern railway',
+    'southern railway': 'southern railway',
+    nr: 'northern railway',
+    'northern railway': 'northern railway',
+    er: 'eastern railway',
+    'eastern railway': 'eastern railway',
+    scr: 'south central railway',
+    'south central railway': 'south central railway',
+    ser: 'south eastern railway',
+    'south eastern railway': 'south eastern railway',
+    nwr: 'north western railway',
+    'north western railway': 'north western railway',
+    wcr: 'west central railway',
+    'west central railway': 'west central railway',
+    ecr: 'east central railway',
+    'east central railway': 'east central railway',
+    secr: 'south east central railway',
+    'south east central railway': 'south east central railway',
+    ncr: 'north central railway',
+    'north central railway': 'north central railway',
+    ner: 'north eastern railway',
+    'north eastern railway': 'north eastern railway',
+    nfr: 'northeast frontier railway',
+    'northeast frontier railway': 'northeast frontier railway',
+    ecor: 'east coast railway',
+    'east coast railway': 'east coast railway',
+    swr: 'south western railway',
+    'south western railway': 'south western railway',
+    kr: 'konkan railway',
+    'konkan railway': 'konkan railway'
+  };
+
+  const normalizeZone = (z?: string | null): string => {
+    const cleaned = (z || '').toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return '';
+    return ZONE_ALIASES[cleaned] || cleaned;
+  };
+
+  const normalizeDivision = (d?: string | null): string => {
+    const cleaned = (d || '').toLowerCase().replace(/\b(division|div\.?)\b/gi, '').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return '';
+    // Ignore if OCR accidentally put a Zone or Section into division
+    if (ZONE_ALIASES[cleaned] || cleaned.includes('railway') || cleaned.includes('section')) return '';
+    if (cleaned === 'bb' || cleaned === 'csmt' || cleaned === 'mumbai' || cleaned === 'mumbai csmt' || cleaned === 'mumbai cst') {
+      return 'mumbai cst';
+    }
+    return cleaned;
+  };
+
+  const normLc = (v: string) =>
+    v.toLowerCase().replace(/^(?:gate|lc|no\.?|\s|-|–|—|:)+/gi, '').replace(/^0+(?=\d)/, '').trim();
+
   let matchedGate: any = null;
   let gateMatchMethod: 'EXACT' | 'FUZZY' | 'FALLBACK' = 'FALLBACK';
 
   const rawGateLc = raw.gate?.lcNumber || '';
   const digitsMatch = rawGateLc.match(/\d+/);
   const gateNumber = digitsMatch ? digitsMatch[0] : '';
+  const stationSelect = { id: true, name: true, code: true, division: true, zone: true };
 
   // Priority 1: Match by hintGateId (the LC Gate currently selected on the mobile screen)
   if (options.hintGateId) {
     matchedGate = await prisma.lCGate.findUnique({
       where: { id: options.hintGateId },
-      include: {
-        station: { select: { id: true, name: true, code: true, division: true } }
-      }
+      include: { station: { select: stationSelect } }
     });
     if (matchedGate) {
       gateMatchMethod = 'EXACT';
-      // Verify scanned sheet gate number matches the selected gate
+      // 1a. Verify scanned sheet LC number matches the selected gate
       if (rawGateLc.trim()) {
-        const norm = (v: string) =>
-          v.toLowerCase().replace(/^(?:gate|lc|no\.?|\s|-|–|—|:)+/gi, '').replace(/^0+(?=\d)/, '').trim();
-        const selectedToken = norm(matchedGate.lcNumber || '');
-        const sheetToken = norm(rawGateLc);
+        const selectedToken = normLc(matchedGate.lcNumber || '');
+        const sheetToken = normLc(rawGateLc);
         if (selectedToken && sheetToken && selectedToken !== sheetToken) {
           throw new Error(`Wrong gate: Selected ${matchedGate.lcNumber}, but sheet is for ${rawGateLc.trim()}.`);
         }
       }
+      // 1b. Verify scanned sheet Zone (if explicitly printed) matches gate's Zone
+      const sheetZone = normalizeZone(raw.gate?.zone);
+      const gateZoneRaw = (matchedGate.zone || matchedGate.station?.zone || '').trim();
+      const gateZone = normalizeZone(gateZoneRaw);
+      if (sheetZone && gateZone && sheetZone !== gateZone) {
+        throw new Error(`Out of scope: Sheet is for ${raw.gate?.zone?.trim()}, gate is ${gateZoneRaw}.`);
+      }
+      // 1c. Verify scanned sheet Division (if explicitly printed & not a Zone/Section) matches gate's Division
+      const sheetDiv = normalizeDivision(raw.gate?.division);
+      const gateDivRaw = (matchedGate.division || matchedGate.station?.division || '').trim();
+      const gateDiv = normalizeDivision(gateDivRaw);
+      if (sheetDiv && gateDiv && sheetDiv !== gateDiv) {
+        throw new Error(`Out of scope: Sheet is for ${raw.gate?.division?.trim()}, gate is ${gateDivRaw}.`);
+      }
     }
   }
 
-  // Priority 2: Match by extracted lcNumber from OCR
+  // Priority 2: Match by extracted lcNumber scoped to user's division (and zone if available)
   if (!matchedGate && rawGateLc) {
-    matchedGate = await prisma.lCGate.findFirst({
+    const userDivFilter = (options.division || '').trim();
+    const scopeWhere = (userDivFilter && userDivFilter.toLowerCase() !== 'all divisions')
+      ? {
+          OR: [
+            { division: { equals: userDivFilter, mode: 'insensitive' as const } },
+            { station: { division: { equals: userDivFilter, mode: 'insensitive' as const } } }
+          ]
+        }
+      : {};
+
+    const candidates = await prisma.lCGate.findMany({
       where: {
-        OR: [
-          { lcNumber: { equals: rawGateLc, mode: 'insensitive' } },
-          { lcNumber: { contains: gateNumber, mode: 'insensitive' } },
-          { name: { contains: rawGateLc, mode: 'insensitive' } }
+        AND: [
+          scopeWhere,
+          {
+            OR: [
+              { lcNumber: { equals: rawGateLc, mode: 'insensitive' as const } },
+              ...(gateNumber ? [{ lcNumber: { contains: gateNumber, mode: 'insensitive' as const } }] : []),
+              { name: { contains: rawGateLc, mode: 'insensitive' as const } }
+            ]
+          }
         ]
       },
-      include: {
-        station: { select: { id: true, name: true, code: true, division: true } }
-      }
+      include: { station: { select: stationSelect } },
+      take: 10
     });
+
+    const sheetToken = normLc(rawGateLc);
+    const sheetZone = normalizeZone(raw.gate?.zone);
+    matchedGate =
+      candidates.find((g) => {
+        const lcMatch = normLc(g.lcNumber || '') === sheetToken;
+        if (!lcMatch) return false;
+        const gZone = normalizeZone(g.zone || g.station?.zone);
+        return !sheetZone || !gZone || gZone === sheetZone;
+      }) ||
+      candidates.find((g) => normLc(g.lcNumber || '') === sheetToken) ||
+      candidates[0] ||
+      null;
+
     if (matchedGate) {
       gateMatchMethod = 'EXACT';
     }
@@ -536,9 +638,7 @@ export async function reconcileRosterExtraction(
   if (!matchedGate && options.hintStationId) {
     matchedGate = await prisma.lCGate.findFirst({
       where: { stationId: options.hintStationId },
-      include: {
-        station: { select: { id: true, name: true, code: true, division: true } }
-      }
+      include: { station: { select: stationSelect } }
     });
     if (matchedGate) gateMatchMethod = 'FALLBACK';
   }
@@ -552,9 +652,7 @@ export async function reconcileRosterExtraction(
           { station: { division: { equals: options.division, mode: 'insensitive' } } }
         ]
       } : {},
-      include: {
-        station: { select: { id: true, name: true, code: true, division: true } }
-      }
+      include: { station: { select: stationSelect } }
     });
   }
 
@@ -562,15 +660,13 @@ export async function reconcileRosterExtraction(
     throw new Error('Could not identify or associate any LC Gate in the system.');
   }
 
-  // Scope check: verify the resolved gate's real DB division matches the user's division
-  // (Paper headers often print Zone like "CENTRAL RAILWAY" or Section like "PEN-KASU" instead of Division)
+  // Final Scope check: verify the resolved gate's real DB division matches the user's division
   const userDiv = (options.division || '').trim();
   if (userDiv && userDiv.toLowerCase() !== 'all divisions') {
-    const cleanDiv = (d: string) => d.toLowerCase().replace(/\bdivision\b/gi, '').trim();
-    const userDivClean = cleanDiv(userDiv);
+    const userDivClean = normalizeDivision(userDiv);
     const gateDiv = (matchedGate.division || matchedGate.station?.division || '').trim();
 
-    if (gateDiv && cleanDiv(gateDiv) !== userDivClean) {
+    if (gateDiv && userDivClean && normalizeDivision(gateDiv) !== userDivClean) {
       throw new Error(`Out of scope: Gate belongs to ${gateDiv}.`);
     }
   }
