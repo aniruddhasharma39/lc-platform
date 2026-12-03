@@ -2721,6 +2721,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             builder: (ctx) => RosterAiReviewDialog(
               imageBytes: imageBytes,
               scanResult: scanResult,
+              baseUrl: baseUrl,
+              getToken: _getToken,
               onApply: (reconciledData, publishNow) {
                 _applyReconciledAiRoster(reconciledData, publishNow: publishNow);
               },

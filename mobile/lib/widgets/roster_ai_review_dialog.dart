@@ -1,17 +1,23 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import '../main.dart';
 
 class RosterAiReviewDialog extends StatefulWidget {
   final Uint8List? imageBytes;
   final Map<String, dynamic> scanResult;
   final Function(Map<String, dynamic> reconciledData, bool publishNow) onApply;
+  final String? baseUrl;
+  final Future<String?> Function()? getToken;
 
   const RosterAiReviewDialog({
     super.key,
     required this.imageBytes,
     required this.scanResult,
     required this.onApply,
+    this.baseUrl,
+    this.getToken,
   });
 
   @override
@@ -245,6 +251,18 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
   }
 
   void _handleApply({required bool publishNow}) {
+    final unmatched = _staffRows.where((r) => r['matchedUser'] == null).toList();
+    if (publishNow && unmatched.isNotEmpty) {
+      final names = unmatched.map((r) => r['rawName'] ?? 'Staff').join(', ');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Please assign or + Add Gateman for: $names (or remove the row).'),
+          backgroundColor: const Color(0xFFB45309),
+        ),
+      );
+      return;
+    }
+
     final reconciledResult = {
       ...widget.scanResult,
       'gate': _gate,
@@ -254,10 +272,319 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
       'shiftTimings': _shiftTimings,
       'periodType': _periodType,
       'shiftRegime': _shiftRegime,
+      'candidateGatemen': _candidateGatemen,
       'staffRows': _staffRows,
     };
     widget.onApply(reconciledResult, publishNow);
     Navigator.of(context).pop();
+  }
+
+  String _cleanSheetStaffName(String raw) {
+    return raw
+        .replaceFirst(RegExp(r'^[A-Za-z]\s*[-–—:.]\s*'), '')
+        .replaceFirst(RegExp(r'^\d+\s*[.)\-:]\s*'), '')
+        .trim();
+  }
+
+  Future<void> _openInlineAddGatemanSheet(int rowIndex) async {
+    final gateId = _gate['id'] as int?;
+    final baseUrl = widget.baseUrl;
+    final getToken = widget.getToken;
+    if (gateId == null || baseUrl == null || getToken == null) return;
+
+    final rawName = (_staffRows[rowIndex]['rawName'] ?? '').toString();
+    int mode = 0; // 0 = Add New, 1 = Pick Existing
+    final nameController = TextEditingController(text: _cleanSheetStaffName(rawName));
+    final mobileController = TextEditingController();
+    final empIdController = TextEditingController(
+      text: (_staffRows[rowIndex]['rawEmployeeId'] ?? '').toString(),
+    );
+    final searchController = TextEditingController();
+
+    List<dynamic> staffResults = [];
+    bool isSearching = false;
+    bool isSaving = false;
+    bool initialLoaded = false;
+    String? modalError;
+
+    Future<void> searchStaff(String query, void Function(void Function()) setModalState) async {
+      setModalState(() => isSearching = true);
+      try {
+        final token = await getToken();
+        final uri = Uri.parse('$baseUrl/roster/staff-search?gateId=$gateId&q=${Uri.encodeQueryComponent(query)}');
+        final res = await http.get(uri, headers: {'Authorization': 'Bearer $token'});
+        if (res.statusCode == 200) {
+          final data = json.decode(res.body);
+          setModalState(() {
+            staffResults = (data['staff'] as List?) ?? [];
+            isSearching = false;
+          });
+        } else {
+          setModalState(() => isSearching = false);
+        }
+      } catch (_) {
+        setModalState(() => isSearching = false);
+      }
+    }
+
+    Future<void> submitAdd({
+      int? existingUserId,
+      required void Function(void Function()) setModalState,
+      required BuildContext sheetCtx,
+    }) async {
+      setModalState(() {
+        isSaving = true;
+        modalError = null;
+      });
+      try {
+        final token = await getToken();
+        final body = existingUserId != null
+            ? {'gateId': gateId, 'existingUserId': existingUserId}
+            : {
+                'gateId': gateId,
+                'fullName': nameController.text.trim(),
+                'mobile': mobileController.text.trim(),
+                'employeeId': empIdController.text.trim(),
+              };
+
+        final res = await http.post(
+          Uri.parse('$baseUrl/roster/add-gateman'),
+          headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+          body: json.encode(body),
+        );
+
+        if (res.statusCode == 200) {
+          final data = json.decode(res.body);
+          final u = (data['user'] as Map?) ?? {};
+          final newUserId = u['id'] as int?;
+          if (newUserId != null && mounted) {
+            setState(() {
+              final exists = _candidateGatemen.any((c) => c['id'] == newUserId);
+              if (!exists) {
+                _candidateGatemen.add({
+                  'id': newUserId,
+                  'fullName': u['fullName'] ?? nameController.text.trim(),
+                  'employeeId': u['employeeId'] ?? empIdController.text.trim(),
+                  'designation': 'Gateman',
+                  'role': 'Gateman',
+                  'pmeStatus': 'NOT_SET',
+                  'rcStatus': 'NOT_SET',
+                  'isGateAssigned': true,
+                });
+              }
+            });
+            _onReassignUser(rowIndex, newUserId);
+          }
+          if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+        } else {
+          final err = json.decode(res.body)['error'] ?? 'Failed to add gateman';
+          setModalState(() {
+            isSaving = false;
+            modalError = err.toString();
+          });
+        }
+      } catch (e) {
+        setModalState(() {
+          isSaving = false;
+          modalError = 'Error: $e';
+        });
+      }
+    }
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            if (!initialLoaded) {
+              initialLoaded = true;
+              Future.microtask(() => searchStaff('', setModalState));
+            }
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 16,
+                right: 16,
+                top: 16,
+                bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Add / Link Gateman',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 20),
+                          onPressed: () => Navigator.pop(sheetCtx),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      'For sheet row: $rawName',
+                      style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ChoiceChip(
+                            label: const Center(child: Text('Add New Gateman')),
+                            selected: mode == 0,
+                            onSelected: (_) => setModalState(() {
+                              mode = 0;
+                              modalError = null;
+                            }),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: ChoiceChip(
+                            label: const Center(child: Text('Pick Existing')),
+                            selected: mode == 1,
+                            onSelected: (_) => setModalState(() {
+                              mode = 1;
+                              modalError = null;
+                            }),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (modalError != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFECACA)),
+                        ),
+                        child: Text(modalError!, style: const TextStyle(fontSize: 12, color: Color(0xFFB91C1C))),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    if (mode == 0) ...[
+                      TextField(
+                        controller: nameController,
+                        decoration: const InputDecoration(
+                          labelText: 'Full Name *',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: mobileController,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: 'Mobile Number (10 digits) *',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: empIdController,
+                        decoration: const InputDecoration(
+                          labelText: 'Employee ID (Optional)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton(
+                          onPressed: isSaving
+                              ? null
+                              : () {
+                                  if (nameController.text.trim().isEmpty) {
+                                    setModalState(() => modalError = 'Full Name is required');
+                                    return;
+                                  }
+                                  final digits = mobileController.text.replaceAll(RegExp(r'\D'), '');
+                                  if (digits.length < 10) {
+                                    setModalState(() => modalError = 'Valid 10-digit Mobile Number is required');
+                                    return;
+                                  }
+                                  submitAdd(setModalState: setModalState, sheetCtx: sheetCtx);
+                                },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF0F172A),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          child: Text(isSaving ? 'Adding...' : 'Add & Assign to Row'),
+                        ),
+                      ),
+                    ] else ...[
+                      TextField(
+                        controller: searchController,
+                        decoration: const InputDecoration(
+                          labelText: 'Search staff by name / mobile / ID',
+                          prefixIcon: Icon(Icons.search, size: 18),
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        onChanged: (q) => searchStaff(q, setModalState),
+                      ),
+                      const SizedBox(height: 10),
+                      if (isSearching)
+                        const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+                      else if (staffResults.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: Text('No matching staff found.', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                        )
+                      else
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 220),
+                          child: ListView.builder(
+                            shrinkWrap: true,
+                            itemCount: staffResults.length,
+                            itemBuilder: (_, idx) {
+                              final st = staffResults[idx] as Map<String, dynamic>;
+                              return ListTile(
+                                dense: true,
+                                title: Text('${st['fullName'] ?? 'Staff'}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                subtitle: Text('${st['designation'] ?? 'Gateman'} • ${st['mobile'] ?? ''}', style: const TextStyle(fontSize: 11)),
+                                trailing: ElevatedButton(
+                                  onPressed: isSaving
+                                      ? null
+                                      : () => submitAdd(
+                                            existingUserId: st['id'] as int?,
+                                            setModalState: setModalState,
+                                            sheetCtx: sheetCtx,
+                                          ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF10B981),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  ),
+                                  child: const Text('Assign', style: TextStyle(fontSize: 11.5)),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   @override
@@ -504,12 +831,15 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                     ..._staffRows.asMap().entries.map((entry) {
                       final rowIndex = entry.key;
                       final row = entry.value;
-                      final rawName = row['rawName'] ?? 'Gateman';
-                      final rawDesig = row['rawDesignation'] ?? '';
+                      final rawName = (row['rawName'] ?? 'Gateman').toString();
+                      final staffCode = (row['staffCode'] ?? '').toString().trim();
+                      final rawDesig = (row['rawDesignation'] ?? '').toString();
                       final matchedUser = row['matchedUser'];
+                      final isUnmatched = matchedUser == null;
                       final isManualMatch = row['isManualMatch'] == true;
                       final confidence = (row['matchConfidence'] ?? 0.0) as num;
-                      final isHighConfidence = !isManualMatch && confidence >= 0.85;
+                      final clampedConfidence = confidence > 1.0 ? 1.0 : confidence;
+                      final isHighConfidence = !isUnmatched && !isManualMatch && clampedConfidence >= 0.85;
 
                       final schedule = (row['schedule'] as Map<String, String>?) ?? {};
 
@@ -518,7 +848,12 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                         decoration: BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: isHighConfidence ? const Color(0xFFE2E8F0) : const Color(0xFFFDE68A), width: isHighConfidence ? 1 : 1.5),
+                          border: Border.all(
+                            color: isUnmatched
+                                ? const Color(0xFFFCA5A5)
+                                : (isHighConfidence || isManualMatch ? const Color(0xFFE2E8F0) : const Color(0xFFFDE68A)),
+                            width: isUnmatched || (!isHighConfidence && !isManualMatch) ? 1.5 : 1,
+                          ),
                           boxShadow: [
                             BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 4, offset: const Offset(0, 2)),
                           ],
@@ -530,16 +865,22 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                               decoration: BoxDecoration(
-                                color: isHighConfidence ? const Color(0xFFF8FAFC) : const Color(0xFFFFFBEB),
+                                color: isUnmatched
+                                    ? const Color(0xFFFEF2F2)
+                                    : (isHighConfidence || isManualMatch ? const Color(0xFFF8FAFC) : const Color(0xFFFFFBEB)),
                                 borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
                               ),
                               child: Row(
                                 children: [
                                   CircleAvatar(
                                     radius: 13,
-                                    backgroundColor: isHighConfidence ? const Color(0xFF0284C7) : const Color(0xFFD97706),
+                                    backgroundColor: isUnmatched
+                                        ? const Color(0xFFDC2626)
+                                        : (isHighConfidence || isManualMatch ? const Color(0xFF0284C7) : const Color(0xFFD97706)),
                                     child: Text(
-                                      rawName.isNotEmpty ? rawName[0].toUpperCase() : 'G',
+                                      staffCode.isNotEmpty
+                                          ? staffCode.toUpperCase()
+                                          : (rawName.isNotEmpty ? rawName[0].toUpperCase() : 'G'),
                                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11),
                                     ),
                                   ),
@@ -549,7 +890,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'Sheet: $rawName ${rawDesig.isNotEmpty ? "($rawDesig)" : ""}',
+                                          'Sheet: ${staffCode.isNotEmpty ? "$staffCode · " : ""}$rawName ${rawDesig.isNotEmpty ? "($rawDesig)" : ""}',
                                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0F172A)),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
@@ -560,21 +901,27 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: isManualMatch
-                                          ? const Color(0xFFE0F2FE)
-                                          : (isHighConfidence ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7)),
+                                      color: isUnmatched
+                                          ? const Color(0xFFFEE2E2)
+                                          : (isManualMatch
+                                              ? const Color(0xFFE0F2FE)
+                                              : (isHighConfidence ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7))),
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                     child: Text(
-                                      isManualMatch
-                                          ? 'Manual'
-                                          : (isHighConfidence ? '${(confidence * 100).toInt()}% Match' : 'Review Match'),
+                                      isUnmatched
+                                          ? 'Unmatched'
+                                          : (isManualMatch
+                                              ? 'Manual'
+                                              : (isHighConfidence ? '${(clampedConfidence * 100).round()}% Match' : 'Review Match')),
                                       style: TextStyle(
                                         fontSize: 9.5,
                                         fontWeight: FontWeight.bold,
-                                        color: isManualMatch
-                                            ? const Color(0xFF0369A1)
-                                            : (isHighConfidence ? const Color(0xFF15803D) : const Color(0xFFB45309)),
+                                        color: isUnmatched
+                                            ? const Color(0xFFB91C1C)
+                                            : (isManualMatch
+                                                ? const Color(0xFF0369A1)
+                                                : (isHighConfidence ? const Color(0xFF15803D) : const Color(0xFFB45309))),
                                       ),
                                     ),
                                   ),
@@ -657,6 +1004,22 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                           },
                                         ),
                                       ),
+                                      if (widget.baseUrl != null && widget.getToken != null && _gate['id'] != null) ...[
+                                        const SizedBox(width: 6),
+                                        TextButton.icon(
+                                          onPressed: () => _openInlineAddGatemanSheet(rowIndex),
+                                          style: TextButton.styleFrom(
+                                            foregroundColor: isUnmatched ? const Color(0xFFB91C1C) : const Color(0xFF0369A1),
+                                            backgroundColor: isUnmatched ? const Color(0xFFFEE2E2) : const Color(0xFFE0F2FE),
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                          ),
+                                          icon: const Icon(Icons.person_add_alt_1, size: 13),
+                                          label: const Text('+ Add', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold)),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 );
@@ -742,9 +1105,30 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                 orElse: () => _candidateGatemen.first,
                               );
                               setState(() {
+                                final slotPool = _shiftTimings
+                                    .map((s) => (s['code'] ?? '').toString())
+                                    .where((c) => c.isNotEmpty)
+                                    .toList();
+                                if (slotPool.isEmpty) {
+                                  slotPool.addAll(_shiftRegime == '12_HOUR_2_SHIFT'
+                                      ? ['08-20', '20-08']
+                                      : ['06-14', '14-22', '22-06']);
+                                }
+                                final defaultCode = slotPool[_staffRows.length % slotPool.length];
                                 final defaultSched = <String, String>{};
-                                for (final d in _daysOfWeek) {
-                                  defaultSched[d] = '06-14';
+                                if (_days.isNotEmpty) {
+                                  for (final dObj in _days) {
+                                    if (dObj is Map) {
+                                      final dow = (dObj['dayOfWeek'] ?? '').toString();
+                                      final dt = (dObj['date'] ?? '').toString();
+                                      if (dow.isNotEmpty) defaultSched[dow] = defaultCode;
+                                      if (dt.isNotEmpty && dt != 'PERMANENT') defaultSched[dt] = defaultCode;
+                                    }
+                                  }
+                                } else {
+                                  for (final d in _daysOfWeek) {
+                                    defaultSched[d] = defaultCode;
+                                  }
                                 }
                                 _staffRows.add({
                                   'rawName': unused['fullName'],

@@ -46,9 +46,16 @@ export interface ExtractedShiftTiming {
 
 export interface ExtractedStaffAssignment {
   rawName: string;
+  staffCode?: string | null; // e.g. "A", "B", "C" on annual A/B/C matrix sheets
   designation?: string;
   employeeId?: string | null;
   schedule: Record<string, string>; // { "Sunday": "06-14", "Monday": "W/R", ... }
+}
+
+export interface ExtractedAnnualMatrix {
+  year?: number;
+  staffLegend?: Record<string, string>; // { "A": "MAHENDRA MAHAWAR", "B": "SANJAY KUMAR", "C": "DHARMENDRA" }
+  months?: Record<string, Record<string, { day?: string; night?: string }>>; // { "1": { "1": { "day": "C", "night": "B" } } }
 }
 
 export interface ExtractedRosterJson {
@@ -78,6 +85,7 @@ export interface ExtractedRosterJson {
   };
   shiftTimings?: ExtractedShiftTiming[];
   staffAssignments?: ExtractedStaffAssignment[];
+  annualMatrix?: ExtractedAnnualMatrix;
   authorities?: {
     preparedByPwi?: string;
     countersignedByCpwi?: string;
@@ -87,6 +95,7 @@ export interface ExtractedRosterJson {
 
 export interface ReconciledStaffRow {
   rawName: string;
+  staffCode?: string | null;
   rawDesignation?: string;
   rawEmployeeId?: string | null;
   matchedUser: {
@@ -158,8 +167,18 @@ export interface ReconciledRosterResult {
  */
 function calculateNameSimilarity(a: string, b: string): number {
   if (!a || !b) return 0;
-  const cleanA = a.toLowerCase().replace(/^(shri|mr|gateman|gk|restkeeper|rk)\.?\s+/i, '').replace(/[^a-z0-9\s]/g, '').trim();
-  const cleanB = b.toLowerCase().replace(/^(shri|mr|gateman|gk|restkeeper|rk)\.?\s+/i, '').replace(/[^a-z0-9\s]/g, '').trim();
+  const cleanName = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/^[a-z]\s*[-–—:.]\s*/i, '') // strip slot prefix like "A-", "B-", "C-"
+      .replace(/^\d+\s*[.)\-:]\s*/, '')    // strip leading row numbers like "1.", "2)"
+      .replace(/^(shri|smt|mr|mrs|ms|gateman|gk|restkeeper|rk)\.?\s+/i, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const cleanA = cleanName(a);
+  const cleanB = cleanName(b);
 
   if (cleanA === cleanB) return 1.0;
   if (cleanA.includes(cleanB) || cleanB.includes(cleanA)) return 0.92;
@@ -345,20 +364,27 @@ Guidelines:
 5. "shiftTimings": Identify shift definitions.
    - For 8-hr: Morning 06:00-14:00 ("06-14"), Evening 14:00-22:00 ("14-22"), Night 22:00-06:00 ("22-06").
    - For 12-hr: Day 08:00-20:00 ("08-20"), Night 20:00-08:00 ("20-08") or 07:00-19:00 ("07-19"), 19:00-07:00 ("19-07").
-6. "staffAssignments": For each staff member in the table rows:
-   - "rawName": full name as written on the sheet
-   - "designation": "Gateman", "Restkeeper", "Relief Gateman", etc.
-   - "employeeId": token or employee ID if present, otherwise null
-   - "schedule": an object mapping day identifier to shift code:
-     * For WEEKLY: keys are "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday".
-     * For MONTHLY: keys are "1", "2", "3", ... "30" / "31" or dates.
-     * For DAILY: key is the target date (e.g. "2026-11-17") or day name.
-     * For YEARLY_CYCLICAL: MUST explicitly populate all 7 keys "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" for every staff row (never leave schedule empty or use only one key).
-     * Values MUST be:
-       - Shift code (e.g. "06-14", "14-22", "22-06", "08-20", "20-08", "07-19", "19-24", "00-07", "M", "E", "N", "D")
-       - "W/R" for Weekly Rest / Compensatory Rest
-       - "N/R" for Night Rest
-       - "-" for Off / Not scheduled / Leave
+6. "staffAssignments" & "annualMatrix":
+   - IMPORTANT: Check if the sheet is an **Annual Duty Roster A/B/C Matrix** (columns JAN..DEC with Day/Night sub-columns, rows 1st..31st, and cells containing person letters A, B, C, and header legend like "A-MAHENDRA MAHAWAR", "B-SANJAY KUMAR", "C-DHARMENDRA"):
+     * If YES:
+       - Set "periodType": "YEARLY_CYCLICAL".
+       - Populate "annualMatrix":
+         * "year": year from title (e.g. 2026)
+         * "staffLegend": { "A": "MAHENDRA MAHAWAR", "B": "SANJAY KUMAR", "C": "DHARMENDRA" }
+         * "months": { "1": { "1": { "day": "C", "night": "B" }, ... }, ... "12": { ... } } (month keys "1".."12", day keys "1".."31", values "A"/"B"/"C"/"-").
+       - Also populate "staffAssignments" with one entry per legend letter (with "staffCode": "A", "rawName": "MAHENDRA MAHAWAR", "schedule": {}). NEVER put "A", "B", or "C" as shift codes in "schedule".
+     * If NO (standard Daily / Weekly / Monthly / Cyclical staff-row chart):
+       - For each staff member in the table rows:
+         - "rawName": full name as written on the sheet (without A-/B-/C- prefix if any)
+         - "staffCode": null
+         - "designation": "Gateman", "Restkeeper", "Relief Gateman", etc.
+         - "employeeId": token or employee ID if present, otherwise null
+         - "schedule": an object mapping day identifier to shift code:
+           * For WEEKLY: keys are "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday".
+           * For MONTHLY: keys are "1", "2", "3", ... "30" / "31" or dates.
+           * For DAILY: key is the target date (e.g. "2026-11-17") or day name.
+           * For YEARLY_CYCLICAL (7-day repeating): MUST populate all 7 keys "Sunday".."Saturday".
+           * Values MUST be shift timings ("06-14", "14-22", "22-06", "08-20", "20-08", "07-19", "19-24", "00-07", "M", "E", "N", "D"), "W/R", "N/R", or "-". NEVER use person letters "A", "B", "C" as shift codes.
 7. "authorities":
    - "preparedByPwi": signature or name of PWI / JE P-Way if indicated
    - "countersignedByCpwi": signature or name of CPWI / SSE P-Way if indicated
@@ -720,13 +746,43 @@ export async function reconcileRosterExtraction(
     weekStartDateStr = resolvedDays[0].date;
     weekEndDateStr = resolvedDays[resolvedDays.length - 1].date;
   } else if (effectivePeriodType === 'YEARLY_CYCLICAL') {
-    resolvedDays = dayNames.map((name) => ({
-      dayOfWeek: name,
-      date: 'PERMANENT',
-      dayLabel: name
-    }));
-    weekStartDateStr = 'PERMANENT';
-    weekEndDateStr = 'PERMANENT';
+    const matrixMonths = raw.annualMatrix?.months;
+    if (matrixMonths && Object.keys(matrixMonths).length > 0) {
+      const targetYear = raw.annualMatrix?.year || raw.dateRange?.year || new Date().getFullYear();
+      resolvedDays = [];
+      for (let m = 1; m <= 12; m++) {
+        const monthObj = matrixMonths[String(m)] || matrixMonths[String(m).padStart(2, '0')];
+        if (!monthObj) continue;
+        const numDays = new Date(targetYear, m, 0).getDate();
+        for (let dayNum = 1; dayNum <= numDays; dayNum++) {
+          const padM = String(m).padStart(2, '0');
+          const padD = String(dayNum).padStart(2, '0');
+          const dateStr = `${targetYear}-${padM}-${padD}`;
+          const dt = new Date(`${dateStr}T00:00:00Z`);
+          resolvedDays.push({
+            dayOfWeek: dayNames[dt.getUTCDay()],
+            date: dateStr,
+            dayLabel: `${padD}/${padM}`
+          });
+        }
+      }
+      if (resolvedDays.length > 0) {
+        weekStartDateStr = resolvedDays[0].date;
+        weekEndDateStr = resolvedDays[resolvedDays.length - 1].date;
+      } else {
+        resolvedDays = dayNames.map((name) => ({ dayOfWeek: name, date: 'PERMANENT', dayLabel: name }));
+        weekStartDateStr = 'PERMANENT';
+        weekEndDateStr = 'PERMANENT';
+      }
+    } else {
+      resolvedDays = dayNames.map((name) => ({
+        dayOfWeek: name,
+        date: 'PERMANENT',
+        dayLabel: name
+      }));
+      weekStartDateStr = 'PERMANENT';
+      weekEndDateStr = 'PERMANENT';
+    }
   } else {
     // Default WEEKLY (7 days)
     let startDate: Date;
@@ -906,57 +962,110 @@ export async function reconcileRosterExtraction(
     stationName: u.station?.name || ''
   }));
 
-  // 5. Match Staff Rows
+  // 5. Match Staff Rows (Global best-score assignment — prevents lower-confidence rows from stealing exact matches)
   const staffRows: ReconciledStaffRow[] = [];
-  const rawStaff = Array.isArray(raw.staffAssignments) ? raw.staffAssignments : [];
-  const usedUserIds = new Set<number>();
+  let rawStaff: ExtractedStaffAssignment[] = Array.isArray(raw.staffAssignments) ? [...raw.staffAssignments] : [];
 
-  for (const item of rawStaff) {
+  // If Annual A/B/C Matrix was extracted, invert day/night cells into real shift codes per staff letter
+  if (raw.annualMatrix?.months && Object.keys(raw.annualMatrix.months).length > 0) {
+    const dayShiftCode = shiftTimings[0]?.code || (effectiveRegime === '12_HOUR_2_SHIFT' ? '08-20' : '06-14');
+    const nightShiftCode = shiftTimings[1]?.code || (effectiveRegime === '12_HOUR_2_SHIFT' ? '20-08' : '22-06');
+    const legend = raw.annualMatrix.staffLegend || {};
+
+    // Ensure every legend letter has a staff entry
+    const byLetter = new Map<string, ExtractedStaffAssignment>();
+    for (const item of rawStaff) {
+      const code = (item.staffCode || '').trim().toUpperCase();
+      const inferred = code || (item.rawName.match(/^([A-Z])\s*[-–—:.]/i)?.[1]?.toUpperCase() || '');
+      if (inferred) {
+        byLetter.set(inferred, { ...item, staffCode: inferred, schedule: { ...(item.schedule || {}) } });
+      }
+    }
+    for (const [letter, name] of Object.entries(legend)) {
+      const upper = letter.trim().toUpperCase();
+      if (upper && !byLetter.has(upper)) {
+        byLetter.set(upper, {
+          rawName: String(name).trim(),
+          staffCode: upper,
+          designation: 'Gateman',
+          employeeId: null,
+          schedule: {}
+        });
+      }
+    }
+
+    if (byLetter.size > 0) {
+      for (const d of resolvedDays) {
+        if (!d.date || d.date === 'PERMANENT') continue;
+        const parts = d.date.split('-');
+        if (parts.length !== 3) continue;
+        const mKey = String(parseInt(parts[1], 10));
+        const mPad = parts[1];
+        const dKey = String(parseInt(parts[2], 10));
+        const dPad = parts[2];
+
+        const monthData = raw.annualMatrix.months[mKey] || raw.annualMatrix.months[mPad];
+        const cell = monthData ? (monthData[dKey] || monthData[dPad]) : undefined;
+        if (!cell) continue;
+
+        const dayLetter = (cell.day || '').trim().toUpperCase();
+        const nightLetter = (cell.night || '').trim().toUpperCase();
+
+        for (const [letter, staffItem] of byLetter.entries()) {
+          if (dayLetter === letter) {
+            staffItem.schedule[d.date] = dayShiftCode;
+          } else if (nightLetter === letter) {
+            staffItem.schedule[d.date] = nightShiftCode;
+          } else if (dayLetter === '-' && nightLetter === '-') {
+            staffItem.schedule[d.date] = '-';
+          } else {
+            staffItem.schedule[d.date] = 'W/R';
+          }
+        }
+      }
+      rawStaff = Array.from(byLetter.values());
+    }
+  }
+
+  // Score every (rowIndex, candidate) pair and assign highest-confidence matches first
+  const allPairs: Array<{ rowIdx: number; cand: any; score: number }> = [];
+  for (let rowIdx = 0; rowIdx < rawStaff.length; rowIdx++) {
+    const item = rawStaff[rowIdx];
     const rawName = item.rawName || 'Unknown Gateman';
     const rawEmpId = item.employeeId;
 
-    let bestMatch: any = null;
-    let bestScore = 0;
-
     for (const cand of candidateUsers) {
-      if (usedUserIds.has(cand.id)) continue;
-
       let score = 0;
-      // Exact employee ID match
       if (rawEmpId && cand.employeeId && cand.employeeId.toLowerCase() === rawEmpId.toLowerCase()) {
         score = 1.0;
       } else {
-        score = calculateNameSimilarity(rawName, cand.fullName);
-        // Priority boost if already assigned to this gate
-        if (cand.isGateAssigned) {
-          score += 0.15;
-        }
+        const sim = calculateNameSimilarity(rawName, cand.fullName);
+        score = cand.isGateAssigned && sim >= 0.45 ? Math.min(1.0, sim + 0.12) : sim;
       }
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestMatch = cand;
-      }
+      allPairs.push({ rowIdx, cand, score: Math.min(1.0, score) });
     }
+  }
 
-    // Auto-match if confidence is at least 0.35, or if there's an unused gate-assigned staff
-    if (!bestMatch || bestScore < 0.35) {
-      const unusedGateStaff = candidateUsers.find(c => !usedUserIds.has(c.id) && c.isGateAssigned);
-      if (unusedGateStaff) {
-        bestMatch = unusedGateStaff;
-        bestScore = 0.50;
-      } else {
-        const unusedStationStaff = candidateUsers.find(c => !usedUserIds.has(c.id));
-        if (unusedStationStaff) {
-          bestMatch = unusedStationStaff;
-          bestScore = 0.40;
-        }
-      }
-    }
+  allPairs.sort((a, b) => b.score - a.score);
+
+  const matchedByRow = new Map<number, { cand: any; score: number }>();
+  const usedUserIds = new Set<number>();
+  for (const pair of allPairs) {
+    if (pair.score < 0.50) break; // Do not force wrong person when similarity is low
+    if (matchedByRow.has(pair.rowIdx) || usedUserIds.has(pair.cand.id)) continue;
+    matchedByRow.set(pair.rowIdx, { cand: pair.cand, score: pair.score });
+    usedUserIds.add(pair.cand.id);
+  }
+
+  for (let rowIdx = 0; rowIdx < rawStaff.length; rowIdx++) {
+    const item = rawStaff[rowIdx];
+    const rawName = item.rawName || 'Unknown Gateman';
+    const assigned = matchedByRow.get(rowIdx);
+    const bestMatch = assigned?.cand || null;
+    const bestScore = assigned ? assigned.score : 0;
 
     let matchedUserObj: any = null;
     if (bestMatch) {
-      usedUserIds.add(bestMatch.id);
       matchedUserObj = {
         id: bestMatch.id,
         fullName: bestMatch.fullName,
@@ -972,7 +1081,7 @@ export async function reconcileRosterExtraction(
         stationName: bestMatch.station?.name
       };
     } else {
-      warnings.push(`Staff member "${rawName}" could not be automatically matched to a registered user.`);
+      warnings.push(`Staff member "${rawName}" was not found for this gate. Use + Add Gateman to add or link them.`);
     }
 
     // Standardize daily schedule across resolved days
@@ -1039,10 +1148,11 @@ export async function reconcileRosterExtraction(
 
     staffRows.push({
       rawName,
+      staffCode: item.staffCode || null,
       rawDesignation: item.designation,
       rawEmployeeId: item.employeeId,
       matchedUser: matchedUserObj,
-      matchConfidence: Math.round(bestScore * 100) / 100,
+      matchConfidence: Math.min(1, Math.round(bestScore * 100) / 100),
       schedule: normalizedSchedule,
       dateAssignments
     });
