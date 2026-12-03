@@ -750,6 +750,10 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
   }
 
   void _openManualFallbackSheet(String type) {
+    if (_dutyData?['user']?['isFaceEnrolled'] != true) {
+      _showEnrollmentRequiredDialog();
+      return;
+    }
     final reasonCtrl = TextEditingController();
     XFile? fallbackPhoto;
 
@@ -783,20 +787,9 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
                   ),
                   const SizedBox(width: 10),
                   const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Remote Gate Manual Fallback', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                        Text('One-tap supervisor approval request', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                      ],
-                    ),
+                    child: Text('Remote Gate Manual Fallback', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                   ),
                 ],
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'Submit your photo and explanation. Gate operations will be provisionally unlocked while awaiting Restkeeper approval.',
-                style: TextStyle(fontSize: 13, color: Colors.black87),
               ),
               const SizedBox(height: 14),
 
@@ -862,7 +855,7 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
                     Navigator.pop(ctx);
                     await _submitManualFallback(type, reason, fallbackPhoto);
                   },
-                  child: const Text('Submit to Restkeeper', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  child: const Text('Submit to PWI / CPWI', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                 ),
               ),
             ],

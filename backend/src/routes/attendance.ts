@@ -94,6 +94,12 @@ router.get('/enrollment-status', authenticate, async (req: AuthRequest, res: Res
       return res.status(404).json({ error: 'User not found' });
     }
 
+    if (!user.isFaceEnrolled) {
+      return res.status(400).json({
+        error: 'Face registration required before using manual fallback. Please register your face first.',
+      });
+    }
+
     return res.json({
       success: true,
       isFaceEnrolled: user.isFaceEnrolled,
@@ -120,6 +126,12 @@ router.post('/enroll-face', authenticate, upload.single('image'), async (req: Au
 
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (!user.isFaceEnrolled) {
+      return res.status(400).json({
+        error: 'Face registration required before using manual fallback. Please register your face first.',
+      });
     }
 
     if (user.isFaceEnrolled) {
@@ -258,6 +270,12 @@ router.get('/active-duty', authenticate, async (req: AuthRequest, res: Response)
 
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (!user.isFaceEnrolled) {
+      return res.status(400).json({
+        error: 'Face registration required before using manual fallback. Please register your face first.',
+      });
     }
 
     // Find active duty roster for today (Dynamic 2-Tier Fallback: Specific Date Override -> Permanent Master Cycle)
@@ -628,6 +646,12 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
 
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (!user.isFaceEnrolled) {
+      return res.status(400).json({
+        error: 'Face registration required before using manual fallback. Please register your face first.',
+      });
     }
 
     if (!user.isFaceEnrolled || !user.faceId) {
@@ -1164,6 +1188,12 @@ router.post('/manual-fallback', authenticate, upload.single('image'), async (req
       return res.status(404).json({ error: 'User not found' });
     }
 
+    if (!user.isFaceEnrolled) {
+      return res.status(400).json({
+        error: 'Face registration required before using manual fallback. Please register your face first.',
+      });
+    }
+
     const today = getTodayDateString();
     const userLat = parseFloat(latitude) || 25.5941;
     const userLon = parseFloat(longitude) || 85.1376;
@@ -1206,7 +1236,7 @@ router.post('/manual-fallback', authenticate, upload.single('image'), async (req
 
     return res.json({
       success: true,
-      message: 'Manual attendance submitted successfully. Awaiting Restkeeper / Supervisor approval.',
+      message: 'Manual attendance submitted successfully. Awaiting PWI / CPWI approval.',
       attendance,
     });
   } catch (err: any) {
@@ -1220,6 +1250,11 @@ router.post('/manual-fallback', authenticate, upload.single('image'), async (req
  */
 router.get('/pending-manual', authenticate, async (req: AuthRequest, res: Response) => {
   try {
+    if (!isPwiOrCpwi(req.user)) {
+      return res.status(403).json({
+        error: 'Forbidden: Only PWI / CPWI supervisors can review manual attendance requests.',
+      });
+    }
     const today = getTodayDateString();
     const user = await prisma.user.findUnique({
       where: { id: req.user!.id },
@@ -1262,6 +1297,11 @@ router.get('/pending-manual', authenticate, async (req: AuthRequest, res: Respon
  */
 router.post('/approve-manual/:id', authenticate, async (req: AuthRequest, res: Response) => {
   try {
+    if (!isPwiOrCpwi(req.user)) {
+      return res.status(403).json({
+        error: 'Forbidden: Only PWI / CPWI supervisors can approve or reject manual attendance requests.',
+      });
+    }
     const attendanceId = parseInt(req.params.id);
     const { action, notes } = req.body; // action: 'APPROVE' or 'REJECT'
 
