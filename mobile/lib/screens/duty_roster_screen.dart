@@ -2668,21 +2668,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                   child: CircularProgressIndicator(strokeWidth: 3, color: AppColors.primary),
                 ),
                 const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Scanning Duty Roster...',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF0F172A)),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Scanning duty chart, shifts & staff allocations...',
-                        style: TextStyle(fontSize: 11.5, color: Colors.grey),
-                      ),
-                    ],
+                const Expanded(
+                  child: Text(
+                    'Scanning Duty Roster...',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF0F172A)),
                   ),
                 ),
               ],

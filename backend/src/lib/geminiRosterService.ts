@@ -1,11 +1,12 @@
+import { Jimp } from 'jimp';
 import { prisma } from './prisma';
 import { getExamCompliance } from '../routes/roster';
 
 const GEMINI_MODELS = [
-  'gemini-3.5-flash',
-  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
   'gemini-3.1-flash-lite-preview',
-  'gemini-flash-lite-latest'
+  'gemini-flash-latest',
+  'gemini-3-flash-preview'
 ];
 
 /**
@@ -294,8 +295,23 @@ export async function analyzeRosterChartWithGemini(
     throw new Error('GEMINI_API_KEY environment variable is not set.');
   }
 
-  const effectiveMimeType = detectMimeType(imageBuffer, mimeType);
-  const base64Data = imageBuffer.toString('base64');
+  let processedBuffer = imageBuffer;
+  let effectiveMimeType = detectMimeType(imageBuffer, mimeType);
+  try {
+    const img = await Jimp.read(imageBuffer);
+    if (img.bitmap && (img.bitmap.width > 1800 || img.bitmap.height > 1800)) {
+      if (img.bitmap.width >= img.bitmap.height) {
+        img.resize({ w: 1800 });
+      } else {
+        img.resize({ h: 1800 });
+      }
+      processedBuffer = await img.getBuffer('image/jpeg', { quality: 85 });
+      effectiveMimeType = 'image/jpeg';
+    }
+  } catch (resizeErr) {
+    console.warn('[GeminiVision] Jimp resize skipped, using original buffer:', resizeErr);
+  }
+  const base64Data = processedBuffer.toString('base64');
 
   const periodHint = options.periodType && options.periodType !== 'AUTO'
     ? `The supervisor specified this is a ${options.periodType} duty roster.`
@@ -397,6 +413,7 @@ Return ONLY raw JSON in this exact structure:
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
       const response = await fetch(url, {
         method: 'POST',
+        signal: AbortSignal.timeout(25000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{
@@ -411,7 +428,8 @@ Return ONLY raw JSON in this exact structure:
             ]
           }],
           generationConfig: {
-            responseMimeType: 'application/json'
+            responseMimeType: 'application/json',
+            maxOutputTokens: 16384
           }
         })
       });
