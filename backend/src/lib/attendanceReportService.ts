@@ -496,7 +496,7 @@ export async function getAttendanceExceptionReportData(
         delayFormatted: `${delay} mins late`,
         actualPunchTime: session.checkIn.timeFormatted,
         description: `${session.user.fullName} (${session.user.designation}) reported ${delay} minutes late past scheduled start ${session.shift.scheduledStart}.`,
-        correctiveAction: delay > 30 ? 'PWI explanation required under Indian Railways safety protocols.' : 'Recorded in duty muster.',
+        correctiveAction: delay > 30 ? 'PWI explanation required under Indian Railways safety protocols.' : 'Recorded in attendance register.',
       });
     }
 

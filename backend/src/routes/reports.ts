@@ -1421,7 +1421,7 @@ router.get('/export', async (req: AuthRequest, res: Response, next: any) => {
         status: status as string | undefined,
       };
       const data = await getAttendanceReportData(filter, req.user);
-      const filenameBase = `Attendance_Muster_Report_${data.startDateStr}_to_${data.endDateStr}`;
+      const filenameBase = `Staff_Attendance_Register_${data.startDateStr}_to_${data.endDateStr}`;
 
       if (format === 'xlsx' || format === 'excel') {
         return await exportAttendanceExcel(res, data, { filenameBase });

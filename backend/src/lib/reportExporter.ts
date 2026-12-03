@@ -2306,7 +2306,7 @@ export async function exportAttendanceExcel(
   workbook.creator = 'Indian Railways - Level Crossing Safety Platform';
   workbook.created = new Date();
 
-  const sheet = workbook.addWorksheet('Attendance Muster', {
+  const sheet = workbook.addWorksheet('Attendance Register', {
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
 
@@ -2531,7 +2531,7 @@ export async function exportAttendancePdf(
         .text('INDIAN RAILWAYS', 0, 37, { align: 'center' });
 
       docInstance.fillColor(GOLDEN_SAND).fontSize(10.5).font('Helvetica')
-        .text('Level Crossing Personnel Attendance & Duty Muster Report', 0, 58, { align: 'center' });
+        .text('Level Crossing Staff Attendance Register', 0, 58, { align: 'center' });
 
       docInstance.rect(0, 75, docInstance.page.width, 5).fill(SAFFRON);
       docInstance.rect(0, 80, docInstance.page.width, 5).fill('white');

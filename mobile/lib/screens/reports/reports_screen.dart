@@ -1010,7 +1010,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                           : (selectedReportType == 'cycle'
                               ? 'Compiling operating cycle analytics...'
                               : (selectedReportType == 'attendance'
-                                  ? 'Compiling staff duty shift muster records...'
+                                  ? 'Compiling staff attendance register records...'
                                   : (selectedReportType == 'attendance_exception'
                                       ? 'Auditing shift safety deviations & unstaffed gates...'
                                       : 'Compiling operational logs & metrics...'))),
@@ -1126,7 +1126,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                       : selectedReportType == 'cycle' || selectedReportType == 'duration'
                           ? 'LC_Gate_Duration_Report_$timestamp.$ext'
                           : selectedReportType == 'attendance'
-                              ? 'Staff_Attendance_Muster_$timestamp.$ext'
+                              ? 'Staff_Attendance_Register_$timestamp.$ext'
                               : selectedReportType == 'attendance_exception'
                                   ? 'Staff_Attendance_Exceptions_$timestamp.$ext'
                                   : 'LC_Gate_Complete_Log_$timestamp.$ext';
@@ -1316,7 +1316,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                               buildCategoryCard(
                                 key: 'attendance',
                                 title: 'Attendance',
-                                subtitle: 'Muster & Deviation',
+                                subtitle: 'Register & Alerts',
                                 icon: Icons.badge_outlined,
                                 color: const Color(0xFF0284C7),
                               ),
@@ -1415,9 +1415,9 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                                                     crossAxisAlignment: CrossAxisAlignment.start,
                                                     mainAxisAlignment: MainAxisAlignment.center,
                                                     children: const [
-                                                      Text('Muster', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0284C7))),
+                                                      Text('Attendance Register', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0284C7)), maxLines: 1, overflow: TextOverflow.ellipsis),
                                                       SizedBox(height: 2),
-                                                      Text('Duty Shift Muster', style: TextStyle(fontSize: 10, color: Colors.grey), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                                      Text('All Staff Duty Records', style: TextStyle(fontSize: 10, color: Colors.grey), maxLines: 1, overflow: TextOverflow.ellipsis),
                                                     ],
                                                   ),
                                                 ),
@@ -3672,7 +3672,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                         ),
                         Text(
                           _attendanceSubView == 'muster'
-                              ? 'Viewing Duty Shift Muster (check-in/out telemetry & hours)'
+                              ? 'Viewing Staff Attendance Register (check-in/out & hours)'
                               : 'Viewing Safety Exceptions (late arrivals, missing check-outs & hazards)',
                           style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                         ),
@@ -3726,12 +3726,17 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                                 color: _attendanceSubView == 'muster' ? const Color(0xFF0284C7) : Colors.grey.shade600,
                               ),
                               const SizedBox(width: 6),
-                              Text(
-                                'Muster',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: _attendanceSubView == 'muster' ? FontWeight.bold : FontWeight.w500,
-                                  color: _attendanceSubView == 'muster' ? const Color(0xFF0284C7) : Colors.grey.shade700,
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    'Attendance Register',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: _attendanceSubView == 'muster' ? FontWeight.bold : FontWeight.w500,
+                                      color: _attendanceSubView == 'muster' ? const Color(0xFF0284C7) : Colors.grey.shade700,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ],
@@ -3808,14 +3813,14 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                       label: const FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          'Download Muster',
+                          'Download Register',
                           style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
                         ),
                       ),
                       onPressed: () => _showDownloadOptionsSheet(
                         reportType: 'attendance',
-                        title: 'Download Muster Report',
-                        subtitle: 'Gateman & staff duty shift muster records',
+                        title: 'Download Attendance Register',
+                        subtitle: 'All gateman & staff check-in/out duty records',
                       ),
                     ),
                   ),
@@ -3939,7 +3944,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Duty Attendance & Shift Muster',
+                          'Staff Attendance Register',
                           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5, color: Color(0xFF0F172A)),
                         ),
                         Text(
