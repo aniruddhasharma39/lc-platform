@@ -839,11 +839,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                         IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
                       ],
                     ),
-                    Text(
-                      'Switch station to view and manage its LC gates and duty shifts.',
-                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                    ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     if (_isZonalOfficer && divisions.length > 1) ...[
                       Row(
                         children: [
@@ -3287,6 +3283,279 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     );
   }
 
+  Future<void> _openAddGatemanSheet() async {
+    if (_selectedWeeklyGateId == null) return;
+    final gateId = _selectedWeeklyGateId!;
+
+    int mode = 0; // 0 = Pick Existing, 1 = Add New
+    final searchController = TextEditingController();
+    final nameController = TextEditingController();
+    final mobileController = TextEditingController();
+    final empIdController = TextEditingController();
+
+    List<dynamic> staffResults = [];
+    bool isSearching = true;
+    bool isSaving = false;
+    bool initialLoaded = false;
+
+    Future<void> searchStaff(String query, void Function(void Function()) setModalState) async {
+      setModalState(() => isSearching = true);
+      try {
+        final token = await _getToken();
+        final uri = Uri.parse('$baseUrl/roster/staff-search?gateId=$gateId&q=${Uri.encodeQueryComponent(query)}');
+        final res = await http.get(uri, headers: {'Authorization': 'Bearer $token'});
+        if (res.statusCode == 200) {
+          final data = json.decode(res.body);
+          setModalState(() {
+            staffResults = (data['staff'] as List?) ?? [];
+            isSearching = false;
+          });
+        } else {
+          setModalState(() => isSearching = false);
+        }
+      } catch (_) {
+        setModalState(() => isSearching = false);
+      }
+    }
+
+    Future<void> submitAdd({int? existingUserId, required void Function(void Function()) setModalState, required BuildContext sheetCtx}) async {
+      setModalState(() => isSaving = true);
+      try {
+        final token = await _getToken();
+        final body = existingUserId != null
+            ? {'gateId': gateId, 'existingUserId': existingUserId}
+            : {
+                'gateId': gateId,
+                'fullName': nameController.text.trim(),
+                'mobile': mobileController.text.trim(),
+                'employeeId': empIdController.text.trim(),
+              };
+
+        final res = await http.post(
+          Uri.parse('$baseUrl/roster/add-gateman'),
+          headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+          body: json.encode(body),
+        );
+        if (res.statusCode == 200) {
+          if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+          if (mounted) {
+            AppFeedback.showSuccess(context, 'Gateman added to roster');
+            await _loadWeeklyRosterData(gateId: gateId);
+          }
+        } else {
+          final err = json.decode(res.body)['error'] ?? 'Failed to add gateman';
+          setModalState(() => isSaving = false);
+          if (mounted) AppFeedback.showError(context, err);
+        }
+      } catch (e) {
+        setModalState(() => isSaving = false);
+        if (mounted) AppFeedback.showError(context, 'Error: $e');
+      }
+    }
+
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            if (!initialLoaded) {
+              initialLoaded = true;
+              Future.microtask(() => searchStaff('', setModalState));
+            }
+
+            final existingMatrixIds = ((_weeklyRosterData?['matrix'] as List?) ?? [])
+                .map((m) => m['userId'])
+                .toSet();
+
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.82),
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: 16,
+                    right: 16,
+                    top: 16,
+                    bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Add Gateman', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                          IconButton(icon: const Icon(Icons.close, size: 20), onPressed: () => Navigator.pop(sheetCtx)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              onTap: () => setModalState(() => mode = 0),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 9),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: mode == 0 ? AppColors.primary : const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  'Select Existing',
+                                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: mode == 0 ? Colors.white : const Color(0xFF475569)),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () => setModalState(() => mode = 1),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 9),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: mode == 1 ? AppColors.primary : const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  'Add New',
+                                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: mode == 1 ? Colors.white : const Color(0xFF475569)),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+
+                      if (mode == 0) ...[
+                        TextField(
+                          controller: searchController,
+                          decoration: InputDecoration(
+                            hintText: 'Search name, mobile or Emp ID...',
+                            prefixIcon: const Icon(Icons.search, size: 19),
+                            isDense: true,
+                            filled: true,
+                            fillColor: const Color(0xFFF1F5F9),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                          ),
+                          onChanged: (v) => searchStaff(v, setModalState),
+                        ),
+                        const SizedBox(height: 10),
+                        Flexible(
+                          child: isSearching
+                              ? const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
+                              : staffResults.isEmpty
+                                  ? const Center(
+                                      child: Padding(
+                                        padding: EdgeInsets.all(24),
+                                        child: Text('No matching staff found. Use "Add New".', style: TextStyle(color: Color(0xFF64748B), fontSize: 13)),
+                                      ),
+                                    )
+                                  : ListView.separated(
+                                      shrinkWrap: true,
+                                      itemCount: staffResults.length,
+                                      separatorBuilder: (_, __) => const Divider(height: 1),
+                                      itemBuilder: (_, idx) {
+                                        final u = staffResults[idx];
+                                        final uid = u['id'] as int;
+                                        final alreadyIn = existingMatrixIds.contains(uid);
+                                        final stName = u['station']?['name'] ?? '';
+                                        return ListTile(
+                                          dense: true,
+                                          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                                          title: Text(u['fullName'] ?? 'Staff', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                                          subtitle: Text('${u['employeeId'] ?? ''} • ${u['mobile'] ?? ''}${stName.isNotEmpty ? ' • $stName' : ''}', style: const TextStyle(fontSize: 11.5)),
+                                          trailing: alreadyIn
+                                              ? const Text('Added', style: TextStyle(fontSize: 11.5, color: Color(0xFF16A34A), fontWeight: FontWeight.bold))
+                                              : TextButton(
+                                                  onPressed: isSaving ? null : () => submitAdd(existingUserId: uid, setModalState: setModalState, sheetCtx: sheetCtx),
+                                                  child: const Text('Add', style: TextStyle(fontWeight: FontWeight.bold)),
+                                                ),
+                                        );
+                                      },
+                                    ),
+                        ),
+                      ] else ...[
+                        SingleChildScrollView(
+                          child: Column(
+                            children: [
+                              TextField(
+                                controller: nameController,
+                                decoration: InputDecoration(
+                                  labelText: 'Full Name *',
+                                  isDense: true,
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: mobileController,
+                                keyboardType: TextInputType.phone,
+                                decoration: InputDecoration(
+                                  labelText: 'Mobile Number',
+                                  isDense: true,
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: empIdController,
+                                decoration: InputDecoration(
+                                  labelText: 'Employee ID',
+                                  isDense: true,
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.primary,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  onPressed: isSaving
+                                      ? null
+                                      : () {
+                                          if (nameController.text.trim().length < 2) {
+                                            AppFeedback.showError(context, 'Enter Gateman full name.');
+                                            return;
+                                          }
+                                          if (mobileController.text.trim().isEmpty && empIdController.text.trim().isEmpty) {
+                                            AppFeedback.showError(context, 'Enter Mobile Number or Employee ID.');
+                                            return;
+                                          }
+                                          submitAdd(setModalState: setModalState, sheetCtx: sheetCtx);
+                                        },
+                                  child: Text(isSaving ? 'Adding...' : 'Add Gateman', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget _buildWeeklyRosterView() {
     if (_isLoadingWeekly) {
       return const Center(child: CircularProgressIndicator());
@@ -3654,6 +3923,24 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                 ),
               ),
             ),
+          if (_canManageRoster && !_isDutyStaff && _selectedWeeklyGateId != null) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _openAddGatemanSheet,
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: AppColors.primary,
+                  side: const BorderSide(color: Color(0xFFCBD5E1)),
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                label: const Text('Add Gateman', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              ),
+            ),
+          ],
           const SizedBox(height: 80),
         ],
       ),
