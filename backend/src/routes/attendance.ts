@@ -128,15 +128,9 @@ router.post('/enroll-face', authenticate, upload.single('image'), async (req: Au
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (!user.isFaceEnrolled) {
-      return res.status(400).json({
-        error: 'Face registration required before using manual fallback. Please register your face first.',
-      });
-    }
-
     if (user.isFaceEnrolled) {
       return res.status(400).json({
-        error: 'Face is already enrolled. Any changes require Restkeeper or Administrator approval.',
+        error: 'Face is already enrolled. Any changes require PWI / CPWI or Administrator approval.',
       });
     }
 
