@@ -2568,15 +2568,15 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
 
   Widget _buildRecordCard(dynamic rec) {
     final status = (rec['status'] ?? 'CLOSED').toString();
-    Color statusColor = const Color(0xFF15803D);
-    Color statusBg = const Color(0xFFDCFCE7);
+    Color statusColor = const Color(0xFFB91C1C);
+    Color statusBg = const Color(0xFFFEE2E2);
 
     if (status == 'EXTENDED_DELAY') {
       statusColor = const Color(0xFFB45309);
       statusBg = const Color(0xFFFEF3C7);
     } else if (status == 'OPEN') {
-      statusColor = const Color(0xFFB91C1C);
-      statusBg = const Color(0xFFFEE2E2);
+      statusColor = const Color(0xFF15803D);
+      statusBg = const Color(0xFFDCFCE7);
     }
 
     String openedAtStr = (rec['openedTimeIst'] ?? '').toString().trim();

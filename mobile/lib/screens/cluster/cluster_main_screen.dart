@@ -1259,10 +1259,10 @@ class _ClusterMainScreenState extends State<ClusterMainScreen> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFFEF2F2) : const Color(0xFFECFDF5),
+                            color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFECFDF5) : const Color(0xFFFEF2F2),
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(
-                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0),
+                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFA7F3D0) : const Color(0xFFFECACA),
                             ),
                           ),
                           child: Text(
@@ -1270,7 +1270,7 @@ class _ClusterMainScreenState extends State<ClusterMainScreen> {
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
-                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFDC2626) : const Color(0xFF059669),
+                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFF059669) : const Color(0xFFDC2626),
                             ),
                           ),
                         ),

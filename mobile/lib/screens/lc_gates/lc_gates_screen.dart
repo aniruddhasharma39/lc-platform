@@ -52,6 +52,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
 
   // Drilldown Active Tab: 'about' | 'telemetry'
   String _clusterTab = 'about';
+  DateTime? _selectedRecordDate;
 
   String getFullImageUrl(String? url) {
     if (url == null || url.isEmpty) return '';
@@ -93,7 +94,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
 
   // Manage expandable/collapsible state for multiple devices
   int? _expandedMasterIndex = 0;
-  int? _expandedSlaveId;
+  final Set<String> _expandedPhotoNodes = {};
   int? _selectedMasterFilterId;
 
   // Data
@@ -530,8 +531,9 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
       _clusterTab = tab;
       _viewMode = 'detail';
       _expandedMasterIndex = 0;
-      _expandedSlaveId = null;
+      _expandedPhotoNodes.clear();
       _selectedMasterFilterId = null;
+      _selectedRecordDate = null;
     });
     final gateId = gate['id'];
     final idNum = gateId is int ? gateId : int.tryParse(gateId?.toString() ?? '') ?? 0;
@@ -872,27 +874,37 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                   ],
                 ),
               )
-            : RefreshIndicator(
-                onRefresh: () => _fetchData(isManual: true),
-                color: AppColors.primary,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // 1. Navigation Toolbar (Breadcrumb + Search + Refresh)
-                      _buildNavigationToolbar(),
-                      const SizedBox(height: 14),
+            : Column(
+                children: [
+                  if (_viewMode == 'detail' && _selectedGate != null)
+                    _buildFixedGateHeader(_selectedGate!),
+                  Expanded(
+                    child: RefreshIndicator(
+                      onRefresh: () => _fetchData(isManual: true),
+                      color: AppColors.primary,
+                      child: SingleChildScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // 1. Navigation Toolbar (Breadcrumb + Search + Refresh)
+                            if (_viewMode != 'detail') ...[
+                              _buildNavigationToolbar(),
+                              const SizedBox(height: 14),
+                            ],
 
-                      // 2. Main Views (Detail drilldown or Minimalist Directory)
-                      if (_viewMode == 'detail' && _selectedGate != null)
-                        _buildDetailView()
-                      else
-                        _buildDirectoryView(),
-                    ],
+                            // 2. Main Views (Detail drilldown or Minimalist Directory)
+                            if (_viewMode == 'detail' && _selectedGate != null)
+                              _buildDetailView()
+                            else
+                              _buildDirectoryView(),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
       ),
     );
@@ -1269,10 +1281,10 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFFEF2F2) : const Color(0xFFECFDF5),
+                            color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFECFDF5) : const Color(0xFFFEF2F2),
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(
-                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0),
+                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFA7F3D0) : const Color(0xFFFECACA),
                             ),
                           ),
                           child: Text(
@@ -1280,7 +1292,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
-                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFFDC2626) : const Color(0xFF059669),
+                              color: currentStatus.toUpperCase() == 'OPEN' ? const Color(0xFF059669) : const Color(0xFFDC2626),
                             ),
                           ),
                         ),
@@ -1403,15 +1415,11 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
     final masters = gate['masters'] as List?;
     final int rawMastersCount = (gate['mastersCount'] as int?) ?? (masters?.length ?? 0);
     final bool hasMaster = (gate['hasMaster'] as bool?) ?? (rawMastersCount > 0);
-    final masterCount = rawMastersCount;
-    int slaveCount = 0;
     bool isSolar = false;
     if (masters != null) {
       for (final m in masters) {
-        if (m is Map) {
-          if (m['powerSource'] == 'SOLAR') isSolar = true;
-          final children = m['childDevices'] as List?;
-          if (children != null) slaveCount += children.length;
+        if (m is Map && m['powerSource'] == 'SOLAR') {
+          isSolar = true;
         }
       }
     }
@@ -1507,13 +1515,6 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                     ),
                   ],
                 ),
-                if (gate['name'] != null && gate['name'] != gate['lcNumber'] && gate['name'] != gate['locationName']) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    gate['name'],
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
-                  ),
-                ],
                 const SizedBox(height: 3),
 
                 // Zone, Division & Station (Clean, NO GPS Coordinates)
@@ -1576,9 +1577,9 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
-                      color: isGateOpen ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7),
+                      color: isGateOpen ? const Color(0xFFDCFCE7) : const Color(0xFFFEE2E2),
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: isGateOpen ? const Color(0xFFFCA5A5) : const Color(0xFF86EFAC)),
+                      border: Border.all(color: isGateOpen ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5)),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1587,7 +1588,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                           width: 7,
                           height: 7,
                           decoration: BoxDecoration(
-                            color: isGateOpen ? const Color(0xFFB91C1C) : const Color(0xFF15803D),
+                            color: isGateOpen ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
                             shape: BoxShape.circle,
                           ),
                         ),
@@ -1597,26 +1598,13 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                           style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w800,
-                            color: isGateOpen ? const Color(0xFFB91C1C) : const Color(0xFF15803D),
+                            color: isGateOpen ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
                             letterSpacing: 0.5,
                           ),
                         ),
                       ],
                     ),
                   ),
-                const SizedBox(height: 8),
-
-                // Secondary Details: Device Summary in a single minimal line
-                Row(
-                  children: [
-                    const Icon(Icons.developer_board_outlined, size: 12, color: Color(0xFF64748B)),
-                    const SizedBox(width: 4),
-                    Text(
-                      '$masterCount Master Unit${masterCount == 1 ? "" : "s"} • $slaveCount Slave Sensor${slaveCount == 1 ? "" : "s"}',
-                      style: const TextStyle(fontSize: 11, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
-                    ),
-                  ],
-                ),
               ],
             ),
           ),
@@ -1668,12 +1656,145 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
   }
 
   // ==========================================================
-  // CLUSTER DRILLDOWN (DETAIL VIEW)ER DRILLDOWN (DETAIL VIEW)
+  // FIXED DETAIL HEADER (Pinned above scroll view)
+  // ==========================================================
+  Widget _buildFixedGateHeader(Map<String, dynamic> gate) {
+    final lcNum = (gate['lcNumber'] ?? 'LC Gate').toString().trim();
+    final masters = gate['masters'] as List?;
+    final isSolar = masters?.any((m) => m is Map && m['powerSource'] == 'SOLAR') ?? false;
+    final gId = gate['id'];
+    final idNum = gId is int ? gId : int.tryParse(gId?.toString() ?? '') ?? 0;
+    final isPinging = idNum > 0 && _pingingGateIds.contains(idNum);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+        boxShadow: [
+          BoxShadow(color: Color(0x0A000000), offset: Offset(0, 2), blurRadius: 4),
+        ],
+      ),
+      child: Row(
+        children: [
+          InkWell(
+            onTap: () {
+              _disconnectTelemetryWs();
+              setState(() {
+                _viewMode = 'folder';
+                _selectedGate = null;
+              });
+            },
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.arrow_back, size: 16, color: Color(0xFF0F172A)),
+                  SizedBox(width: 4),
+                  Text('Back', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              lcNum,
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF0F172A),
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 6),
+          InkWell(
+            onTap: _isGateDetailRefreshing
+                ? null
+                : () {
+                    if (idNum > 0) {
+                      _refreshSelectedGate(idNum, showToast: true);
+                    }
+                  },
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: const Color(0xFFCBD5E1)),
+              ),
+              child: _isGateDetailRefreshing
+                  ? const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 1.5, color: Color(0xFF475569)),
+                    )
+                  : const Icon(Icons.refresh, size: 14, color: Color(0xFF475569)),
+            ),
+          ),
+          if (masters != null && masters.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            InkWell(
+              onTap: isPinging ? null : () => _pingGateDevice(gate),
+              borderRadius: BorderRadius.circular(6),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: const Color(0xFFBFDBFE)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    isPinging
+                        ? const SizedBox(
+                            width: 11,
+                            height: 11,
+                            child: CircularProgressIndicator(strokeWidth: 1.5, color: Color(0xFF1D4ED8)),
+                          )
+                        : const Icon(Icons.wifi_tethering, size: 13, color: Color(0xFF1D4ED8)),
+                    const SizedBox(width: 4),
+                    Text(
+                      isPinging ? 'Checking...' : 'Check',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1D4ED8)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+              decoration: BoxDecoration(
+                color: isSolar ? const Color(0xFFFEF3C7) : const Color(0xFFDBEAFE),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Icon(
+                isSolar ? Icons.wb_sunny_outlined : Icons.bolt,
+                size: 13,
+                color: isSolar ? const Color(0xFFD97706) : const Color(0xFF2563EB),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ==========================================================
+  // CLUSTER DRILLDOWN (DETAIL VIEW)
   // ==========================================================
   Widget _buildDetailView() {
     final gate = _selectedGate!;
-    final masters = gate['masters'] as List?;
-    final isSolar = masters?.any((m) => m is Map && m['powerSource'] == 'SOLAR') ?? false;
     final lat = gate['latitude'];
     final lng = gate['longitude'];
     final scopeGroups = gate['scopeGroups'] as List?;
@@ -1681,134 +1802,6 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Back Button & Header Quick Actions
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            TextButton.icon(
-              style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
-              onPressed: () {
-                _disconnectTelemetryWs();
-                setState(() {
-                  _viewMode = 'folder';
-                  _selectedGate = null;
-                });
-              },
-              icon: const Icon(Icons.arrow_back, size: 16),
-              label: const Text('Back', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                InkWell(
-                  onTap: _isGateDetailRefreshing
-                      ? null
-                      : () {
-                          final gId = gate['id'];
-                          final idNum = gId is int ? gId : int.tryParse(gId?.toString() ?? '') ?? 0;
-                          if (idNum > 0) {
-                            _refreshSelectedGate(idNum, showToast: true);
-                          }
-                        },
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: const Color(0xFFCBD5E1)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _isGateDetailRefreshing
-                            ? const SizedBox(
-                                width: 11,
-                                height: 11,
-                                child: CircularProgressIndicator(strokeWidth: 1.5, color: Color(0xFF475569)),
-                              )
-                            : const Icon(Icons.refresh, size: 12, color: Color(0xFF475569)),
-                        const SizedBox(width: 4),
-                        const Text('Refresh', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                if (masters != null && masters.isNotEmpty) ...[
-                  Builder(
-                    builder: (context) {
-                      final gId = gate['id'];
-                      final idNum = gId is int ? gId : int.tryParse(gId?.toString() ?? '') ?? 0;
-                      final isPinging = idNum > 0 && _pingingGateIds.contains(idNum);
-                      return InkWell(
-                        onTap: isPinging ? null : () => _pingGateDevice(gate),
-                        borderRadius: BorderRadius.circular(6),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFEFF6FF),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: const Color(0xFFBFDBFE)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              isPinging
-                                  ? const SizedBox(
-                                      width: 11,
-                                      height: 11,
-                                      child: CircularProgressIndicator(strokeWidth: 1.5, color: Color(0xFF1D4ED8)),
-                                    )
-                                  : const Icon(Icons.wifi_tethering, size: 12, color: Color(0xFF1D4ED8)),
-                              const SizedBox(width: 4),
-                              Text(
-                                isPinging ? 'Checking...' : 'Check Connection',
-                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF1D4ED8)),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: isSolar ? const Color(0xFFFEF3C7) : const Color(0xFFDBEAFE),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          isSolar ? Icons.wb_sunny_outlined : Icons.bolt,
-                          size: 11,
-                          color: isSolar ? const Color(0xFFD97706) : const Color(0xFF2563EB),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          isSolar ? 'Solar Powered' : 'Direct AC',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: isSolar ? const Color(0xFFD97706) : const Color(0xFF2563EB),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-
         // Detail Header Card
         Container(
           padding: const EdgeInsets.all(16),
@@ -2073,7 +2066,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
 
         // Tab Content
         if (_clusterTab == 'about')
-          _buildAboutTab(gate, isSolar, lat, lng)
+          _buildAboutTab(gate)
         else
           _buildOperationalHistoryTab(gate),
       ],
@@ -2083,66 +2076,27 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
   // ==========================================================
   // TAB 1: ABOUT CLUSTER & DEVICE-WISE HARDWARE EVIDENCE CONSOLE
   // ==========================================================
-  Widget _buildAboutTab(Map<String, dynamic> gate, bool isSolar, dynamic lat, dynamic lng) {
+  Widget _buildAboutTab(Map<String, dynamic> gate) {
     final masters = (gate['masters'] as List?) ?? [];
-    int slaveCount = 0;
-    for (final m in masters) {
-      if (m is Map) {
-        final children = m['childDevices'] as List?;
-        if (children != null) slaveCount += children.length;
-      }
-    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 1. Geographical Location Card (Clean & Compact)
-        _buildSectionCard(
-          title: 'Geographical Location',
-          icon: Icons.location_on_outlined,
-          iconColor: const Color(0xFFEF4444),
-          children: [
-            _buildFieldRow('LC Gate Number', gate['lcNumber'] ?? 'N/A'),
-            _buildFieldRow('Railway Zone', gate['zone'] ?? '—'),
-            _buildFieldRow('Railway Division', gate['division'] ?? '—'),
-            _buildFieldRow('Location / Station', gate['name'] ?? gate['locationName'] ?? 'N/A'),
-            _buildFieldRow(
-              'GPS Geotag',
-              lat != null && lng != null ? '${(lat as num).toStringAsFixed(5)}, ${(lng as num).toStringAsFixed(5)}' : 'Not Specified',
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-
-        // 2. Hardware Configuration Card (Compact)
-        _buildSectionCard(
-          title: 'Hardware Configuration',
-          icon: Icons.memory,
-          iconColor: AppColors.primary,
-          children: [
-            _buildFieldRow('Primary Power', masters.isNotEmpty ? (isSolar ? 'Solar Powered' : 'Direct AC Mains') : 'Not Configured'),
-            _buildFieldRow('Configured Masters', '${masters.length} Gateway Unit(s)'),
-            _buildFieldRow('Connected Slave Sensors', '$slaveCount Device(s)'),
-            _buildFieldRow('System Status', masters.isNotEmpty ? 'Configured (Active)' : 'Unconfigured (No Master)'),
-          ],
-        ),
-        const SizedBox(height: 18),
-
-        // 3. Unified Configured Hardware & Installation Evidence Console
+        // Unified End-to-End Hardware Setup & Installation Evidence
         const Padding(
           padding: EdgeInsets.only(left: 2, bottom: 6),
           child: Text(
-            'Configured Hardware & Installation Evidence',
+            'Hardware Setup & Installation Evidence',
             style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
 
         if (masters.isEmpty)
           _buildEmptyCard(
             icon: Icons.memory,
-            title: 'No Master Devices Configured',
-            message: 'This LC Gate currently does not have master hardware units configured.',
+            title: 'No Hardware Setup Configured',
+            message: 'This LC Gate currently does not have an end-to-end hardware setup configured.',
           )
         else
           ListView.separated(
@@ -2155,7 +2109,8 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
               if (rawMaster is! Map) return const SizedBox.shrink();
               final master = Map<String, dynamic>.from(rawMaster);
               final childDevices = (master['childDevices'] as List?) ?? [];
-              final isMasterExpanded = _expandedMasterIndex == mIdx;
+              final bool isSingleSetup = masters.length == 1;
+              final isMasterExpanded = isSingleSetup || _expandedMasterIndex == mIdx;
               final masterSerial = (master['serialNumber'] ?? '').toString();
               final masterDevices = (master['deviceRegistries'] as List?) ?? [];
               final gateDevices = (gate['deviceRegistries'] as List?) ?? [];
@@ -2187,288 +2142,274 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Master Header Accordion Bar (Expandable/Collapsible once at a time)
-                    InkWell(
-                      onTap: () {
-                        setState(() {
-                          _expandedMasterIndex = isMasterExpanded ? null : mIdx;
-                        });
-                      },
-                      borderRadius: BorderRadius.circular(12),
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFE0F2FE),
-                                borderRadius: BorderRadius.circular(8),
+                    // Show collapsible Setup Header only when there are multiple setups
+                    if (!isSingleSetup)
+                      InkWell(
+                        onTap: () {
+                          setState(() {
+                            _expandedMasterIndex = isMasterExpanded ? null : mIdx;
+                          });
+                        },
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFE0F2FE),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Icon(Icons.hub_outlined, color: Color(0xFF0369A1), size: 18),
                               ),
-                              child: const Icon(Icons.memory, color: Color(0xFF0369A1), size: 20),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          'Master Unit ${master['masterSequence']}: ${masterSerial.replaceAll(RegExp(r'^#+'), '')}',
-                                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: isVirtual ? const Color(0xFFFEF3C7) : const Color(0xFFDCFCE7),
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: isVirtual ? const Color(0xFFFDE68A) : const Color(0xFF86EFAC),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            'Gate Setup ${mIdx + 1}',
+                                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                            overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
-                                        child: Text(
-                                          isVirtual ? 'VIRTUAL' : 'LINKED',
-                                          style: TextStyle(
-                                            fontSize: 9.5,
-                                            fontWeight: FontWeight.bold,
-                                            color: isVirtual ? const Color(0xFFD97706) : const Color(0xFF15803D),
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: isVirtual ? const Color(0xFFFEF3C7) : const Color(0xFFDCFCE7),
+                                            borderRadius: BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: isVirtual ? const Color(0xFFFDE68A) : const Color(0xFF86EFAC),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            isVirtual ? 'VIRTUAL' : 'LINKED',
+                                            style: TextStyle(
+                                              fontSize: 9.5,
+                                              fontWeight: FontWeight.bold,
+                                              color: isVirtual ? const Color(0xFFD97706) : const Color(0xFF15803D),
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
-                                  ),
-                                  Text(
-                                    master['powerSource'] == 'SOLAR' ? 'Solar Powered' : 'Direct AC Power',
-                                    style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                                  ),
-                                ],
+                                      ],
+                                    ),
+                                    Text(
+                                      '${master['powerSource'] == 'SOLAR' ? 'Solar Power' : 'Direct AC'} • ${childDevices.length} Sensor${childDevices.length == 1 ? '' : 's'}',
+                                      style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            Icon(
-                              isMasterExpanded ? Icons.expand_less : Icons.expand_more,
-                              color: const Color(0xFF64748B),
-                            ),
-                          ],
+                              Icon(
+                                isMasterExpanded ? Icons.expand_less : Icons.expand_more,
+                                color: const Color(0xFF64748B),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
 
                     if (isMasterExpanded) ...[
-                      const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                      if (!isSingleSetup) const Divider(height: 1, color: Color(0xFFF1F5F9)),
                       Padding(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            // Component 1: Master Unit & Its Uploaded Evidence Photo
-                            _buildDeviceEvidenceCard(
-                              title: 'Master Unit',
-                              subtitle: 'Serial: ${master['serialNumber']}',
-                              icon: Icons.memory,
-                              iconColor: const Color(0xFF0284C7),
-                              evidence: masterEv,
-                              gate: gate,
-                              masterSeq: master['masterSequence'],
-                              emptyLabel: 'No installation photo uploaded for Master unit.',
-                            ),
-                            const SizedBox(height: 10),
-
-                            // Component 1.5: Installed SIM Card Evidence Photo
-                            _buildDeviceEvidenceCard(
-                              title: 'Installed SIM Card',
-                              subtitle: 'Cellular SIM & ICCID Proof',
-                              icon: Icons.sim_card_outlined,
-                              iconColor: const Color(0xFF0D9488),
-                              evidence: simEv,
-                              gate: gate,
-                              masterSeq: master['masterSequence'],
-                              emptyLabel: 'No installation photo uploaded for SIM card.',
-                            ),
-                            const SizedBox(height: 10),
-
-                            // Component 2: Power Source & Its Uploaded Evidence Photo
-                            _buildDeviceEvidenceCard(
-                              title: master['powerSource'] == 'SOLAR' ? 'Solar Power Source' : 'Direct AC Power Source',
-                              subtitle: master['powerSource'] == 'SOLAR' ? 'Solar Panels & Battery System' : 'Direct Grid AC Power Supply',
+                            // 1. POWER SOURCE NODE
+                            _buildTopologyNode(
+                              nodeKey: 'm_${mIdx}_power',
+                              title: master['powerSource'] == 'SOLAR' ? 'Solar Power' : 'Direct AC Power',
+                              deviceId: master['powerSource'] == 'SOLAR' ? 'Solar & Battery Supply' : 'Grid AC Supply',
                               icon: master['powerSource'] == 'SOLAR' ? Icons.wb_sunny_outlined : Icons.bolt,
-                              iconColor: master['powerSource'] == 'SOLAR' ? const Color(0xFFD97706) : const Color(0xFF2563EB),
+                              accentColor: master['powerSource'] == 'SOLAR' ? const Color(0xFFD97706) : const Color(0xFF2563EB),
+                              bgTint: master['powerSource'] == 'SOLAR' ? const Color(0xFFFFFBEB) : const Color(0xFFEFF6FF),
                               evidence: powerEv,
                               gate: gate,
                               masterSeq: master['masterSequence'],
-                              emptyLabel: 'No installation photo uploaded for Power source.',
+                              emptyLabel: 'No power source photo uploaded.',
                             ),
-                            const SizedBox(height: 12),
 
-                            // Component 3: Connected Slave Devices & Their Uploaded Evidence Photos
+                            // FLOW CONNECTOR: Power -> Master
+                            _buildFlowConnector(
+                              label: 'powers',
+                              color: master['powerSource'] == 'SOLAR' ? const Color(0xFFF59E0B) : const Color(0xFF3B82F6),
+                            ),
+
+                            // 2. MASTER MODULE + ATTACHED SIM CARD
                             Container(
                               padding: const EdgeInsets.all(10),
                               decoration: BoxDecoration(
                                 color: const Color(0xFFF8FAFC),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: const Color(0xFFE2E8F0)),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: const Color(0xFFCBD5E1)),
                               ),
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  Row(
-                                    children: [
-                                      const Icon(Icons.power_outlined, size: 14, color: Color(0xFF0284C7)),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        'Connected Slave Devices (${childDevices.length})',
-                                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF475569)),
-                                      ),
-                                    ],
+                                  _buildTopologyNode(
+                                    nodeKey: 'm_${mIdx}_master',
+                                    title: 'Master Module',
+                                    deviceId: masterSerial.replaceAll(RegExp(r'^#+'), ''),
+                                    icon: Icons.memory,
+                                    accentColor: const Color(0xFF0369A1),
+                                    bgTint: const Color(0xFFE0F2FE),
+                                    evidence: masterEv,
+                                    gate: gate,
+                                    masterSeq: master['masterSequence'],
+                                    emptyLabel: 'No master unit photo uploaded.',
+                                    isFlat: true,
                                   ),
                                   const SizedBox(height: 8),
-
-                                  if (childDevices.isEmpty)
-                                    const Padding(
-                                      padding: EdgeInsets.symmetric(vertical: 4),
-                                      child: Text('No slave devices configured for this master.', style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8))),
-                                    )
-                                  else
-                                    ListView.separated(
-                                      shrinkWrap: true,
-                                      physics: const NeverScrollableScrollPhysics(),
-                                      itemCount: childDevices.length,
-                                      separatorBuilder: (context, index) => const SizedBox(height: 8),
-                                      itemBuilder: (context, cIdx) {
-                                        final rawChild = childDevices[cIdx];
-                                        if (rawChild is! Map) return const SizedBox.shrink();
-                                        final child = Map<String, dynamic>.from(rawChild);
-                                        final childId = child['id'] is int ? child['id'] as int : int.tryParse(child['id']?.toString() ?? '');
-                                        final childEv = _findDeviceEvidence(master, child['type']?.toString() ?? '', childId, null, gate);
-                                        final isSlaveExpanded = _expandedSlaveId == child['id'];
-
-                                        final cType = child['type']?.toString() ?? 'LIMIT_SWITCH';
-                                        final cSerial = child['serialNumber']?.toString() ?? 'Slave Device';
-                                        String slaveName;
-                                        String slaveLetter;
-                                        switch (cType) {
-                                          case 'LIMIT_SWITCH':
-                                            slaveName = 'Limit Switch';
-                                            slaveLetter = 'A';
-                                            break;
-                                          case 'HALL_EFFECT':
-                                            slaveName = 'Hall Effect Sensor';
-                                            slaveLetter = 'B';
-                                            break;
-                                          case 'TILT_SENSOR':
-                                            slaveName = 'Tilt Sensor';
-                                            slaveLetter = 'C';
-                                            break;
-                                          case 'DEVICE_1':
-                                            slaveName = 'Limit Switch & Hall Effect';
-                                            slaveLetter = 'A';
-                                            break;
-                                          case 'DEVICE_2':
-                                            slaveName = 'Tilt Sensor';
-                                            slaveLetter = 'B';
-                                            break;
-                                          default:
-                                            slaveName = cType.replaceAll('_', ' ');
-                                            slaveLetter = 'A';
-                                        }
-                                        final cleanSlaveSerial = cSerial.replaceAll(RegExp(r'^#+'), '');
-                                        final slaveTitle = '$slaveName ($cleanSlaveSerial)';
-
-                                        return Container(
-                                          decoration: BoxDecoration(
-                                            color: Colors.white,
-                                            borderRadius: BorderRadius.circular(6),
-                                            border: Border.all(color: const Color(0xFFE2E8F0)),
-                                          ),
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                                            children: [
-                                              // Slave Accordion Row
-                                              InkWell(
-                                                onTap: () {
-                                                  setState(() {
-                                                    _expandedSlaveId = isSlaveExpanded ? null : child['id'];
-                                                  });
-                                                },
-                                                borderRadius: BorderRadius.circular(6),
-                                                child: Padding(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                                  child: Row(
-                                                    children: [
-                                                      Expanded(
-                                                        child: Column(
-                                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                                          children: [
-                                                            Row(
-                                                              children: [
-                                                                Expanded(
-                                                                  child: Text(
-                                                                    slaveName,
-                                                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
-                                                                    overflow: TextOverflow.ellipsis,
-                                                                  ),
-                                                                ),
-                                                                Container(
-                                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                                                                  decoration: BoxDecoration(
-                                                                    color: const Color(0xFFEFF6FF),
-                                                                    borderRadius: BorderRadius.circular(4),
-                                                                    border: Border.all(color: const Color(0xFFBFDBFE)),
-                                                                  ),
-                                                                  child: Text(
-                                                                    'TYPE $slaveLetter',
-                                                                    style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Color(0xFF2563EB)),
-                                                                  ),
-                                                                ),
-                                                              ],
-                                                            ),
-                                                            const SizedBox(height: 2),
-                                                            Text(
-                                                              'Serial: $cleanSlaveSerial',
-                                                              style: const TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
-                                                            ),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                      const SizedBox(width: 8),
-                                                      Icon(
-                                                        isSlaveExpanded ? Icons.expand_less : Icons.expand_more,
-                                                        size: 18,
-                                                        color: const Color(0xFF64748B),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-
-                                              // Slave Photo Details when Expanded
-                                              if (isSlaveExpanded) ...[
-                                                const Divider(height: 1, color: Color(0xFFF1F5F9)),
-                                                Padding(
-                                                  padding: const EdgeInsets.all(8),
-                                                  child: _buildPhotoThumbnailRow(
-                                                    evidence: childEv,
-                                                    gate: gate,
-                                                    itemTitle: slaveTitle,
-                                                    masterSeq: master['masterSequence'],
-                                                    deviceSeq: child['deviceSequence'],
-                                                    emptyMessage: 'No installation photo uploaded for $slaveName ($cSerial).',
-                                                  ),
-                                                ),
-                                              ],
-                                            ],
-                                          ),
-                                        );
-                                      },
+                                  // Nested SIM Card attached to Master
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 14),
+                                    child: Container(
+                                      decoration: const BoxDecoration(
+                                        border: Border(
+                                          left: BorderSide(color: Color(0xFF99F6E4), width: 2),
+                                        ),
+                                      ),
+                                      padding: const EdgeInsets.only(left: 10),
+                                      child: _buildTopologyNode(
+                                        nodeKey: 'm_${mIdx}_sim',
+                                        title: 'SIM Card',
+                                        deviceId: (() {
+                                          final dev = matchingGateDev ?? (masterDevices.isNotEmpty ? masterDevices.first : null);
+                                          final iccid = dev is Map ? (dev['iccid'] ?? dev['simNumber'] ?? dev['simProvider'])?.toString().trim() : null;
+                                          return (iccid != null && iccid.isNotEmpty) ? iccid : 'Cellular Module';
+                                        })(),
+                                        icon: Icons.sim_card_outlined,
+                                        accentColor: const Color(0xFF0D9488),
+                                        bgTint: const Color(0xFFCCFBF1),
+                                        evidence: simEv,
+                                        gate: gate,
+                                        masterSeq: master['masterSequence'],
+                                        emptyLabel: 'No SIM card photo uploaded.',
+                                      ),
                                     ),
+                                  ),
                                 ],
                               ),
                             ),
+
+                            // FLOW CONNECTOR: Master -> Slave Sensors
+                            _buildFlowConnector(
+                              label: 'connects ${childDevices.length} sensor${childDevices.length == 1 ? '' : 's'}',
+                              color: const Color(0xFF0284C7),
+                            ),
+
+                            // 3. CONNECTED SLAVE DEVICES
+                            if (childDevices.isEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF8FAFC),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(Icons.sensors_off_outlined, size: 15, color: Color(0xFF94A3B8)),
+                                    SizedBox(width: 8),
+                                    Text(
+                                      'No slave sensors connected to this master.',
+                                      style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: List.generate(childDevices.length, (cIdx) {
+                                  final rawChild = childDevices[cIdx];
+                                  if (rawChild is! Map) return const SizedBox.shrink();
+                                  final child = Map<String, dynamic>.from(rawChild);
+                                  final childId = child['id'] is int ? child['id'] as int : int.tryParse(child['id']?.toString() ?? '');
+                                  final childEv = _findDeviceEvidence(master, child['type']?.toString() ?? '', childId, null, gate);
+
+                                  final cType = child['type']?.toString() ?? 'LIMIT_SWITCH';
+                                  final cSerial = child['serialNumber']?.toString() ?? 'Slave Device';
+                                  String slaveName;
+                                  String slaveLetter;
+                                  switch (cType) {
+                                    case 'LIMIT_SWITCH':
+                                      slaveName = 'Limit Switch';
+                                      slaveLetter = 'A';
+                                      break;
+                                    case 'HALL_EFFECT':
+                                      slaveName = 'Hall Effect Sensor';
+                                      slaveLetter = 'B';
+                                      break;
+                                    case 'TILT_SENSOR':
+                                      slaveName = 'Tilt Sensor';
+                                      slaveLetter = 'C';
+                                      break;
+                                    case 'DEVICE_1':
+                                      slaveName = 'Limit Switch & Hall Effect';
+                                      slaveLetter = 'A';
+                                      break;
+                                    case 'DEVICE_2':
+                                      slaveName = 'Tilt Sensor';
+                                      slaveLetter = 'B';
+                                      break;
+                                    default:
+                                      slaveName = cType.replaceAll('_', ' ');
+                                      slaveLetter = 'A';
+                                  }
+                                  final cleanSlaveSerial = cSerial.replaceAll(RegExp(r'^#+'), '');
+                                  final isLast = cIdx == childDevices.length - 1;
+
+                                  return Padding(
+                                    padding: EdgeInsets.only(bottom: isLast ? 0 : 8),
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.center,
+                                      children: [
+                                        // Minimalist bus-branch indicator
+                                        SizedBox(
+                                          width: 18,
+                                          child: Column(
+                                            children: [
+                                              Container(
+                                                width: 8,
+                                                height: 8,
+                                                decoration: BoxDecoration(
+                                                  color: Colors.white,
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(color: const Color(0xFF0284C7), width: 2),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: _buildTopologyNode(
+                                            nodeKey: 'm_${mIdx}_slave_$cIdx',
+                                            title: slaveName,
+                                            deviceId: cleanSlaveSerial,
+                                            badgeText: 'TYPE $slaveLetter',
+                                            icon: Icons.sensors,
+                                            accentColor: const Color(0xFF4F46E5),
+                                            bgTint: const Color(0xFFEEF2FF),
+                                            evidence: childEv,
+                                            gate: gate,
+                                            masterSeq: master['masterSequence'],
+                                            deviceSeq: child['deviceSequence'],
+                                            emptyLabel: 'No photo uploaded for $slaveName.',
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                              ),
                           ],
                         ),
                       ),
@@ -2482,159 +2423,260 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
     );
   }
 
-  // Component Evidence Card Builder (View Only)
-  Widget _buildDeviceEvidenceCard({
-    required String title,
-    required String subtitle,
-    required IconData icon,
-    required Color iconColor,
-    required Map<String, dynamic>? evidence,
-    required Map<String, dynamic> gate,
-    required int? masterSeq,
-    required String emptyLabel,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildFlowConnector({required String label, required Color color}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Row(
+          Column(
             children: [
-              Icon(icon, size: 14, color: iconColor),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+              Container(width: 1.5, height: 8, color: color.withValues(alpha: 0.45)),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: color.withValues(alpha: 0.25)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.arrow_downward_rounded, size: 10, color: color),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: color,
+                        letterSpacing: 0.3,
+                      ),
+                    ),
+                  ],
                 ),
               ),
+              Container(width: 1.5, height: 8, color: color.withValues(alpha: 0.45)),
             ],
-          ),
-          const SizedBox(height: 2),
-          Text(subtitle, style: const TextStyle(fontSize: 10, color: Color(0xFF64748B))),
-          const SizedBox(height: 8),
-          _buildPhotoThumbnailRow(
-            evidence: evidence,
-            gate: gate,
-            itemTitle: title,
-            masterSeq: masterSeq,
-            emptyMessage: emptyLabel,
           ),
         ],
       ),
     );
   }
 
-  // Photo Thumbnail Row with High Quality Full Photo Modal (View Only)
-  Widget _buildPhotoThumbnailRow({
+  Widget _buildTopologyNode({
+    required String nodeKey,
+    required String title,
+    required String deviceId,
+    String? badgeText,
+    required IconData icon,
+    required Color accentColor,
+    required Color bgTint,
     required Map<String, dynamic>? evidence,
     required Map<String, dynamic> gate,
-    required String itemTitle,
-    int? masterSeq,
+    required int? masterSeq,
     int? deviceSeq,
-    required String emptyMessage,
+    required String emptyLabel,
+    bool isFlat = false,
   }) {
-    if (evidence == null) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: const Color(0xFFE2E8F0)),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.photo_camera_back_outlined, size: 16, color: Color(0xFF94A3B8)),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                emptyMessage,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final imgUrl = getFullImageUrl(evidence['imageUrl']?.toString());
-    final lat = evidence['latitude'];
-    final lng = evidence['longitude'];
+    final isExpanded = _expandedPhotoNodes.contains(nodeKey);
+    final hasPhoto = evidence != null && (evidence['imageUrl']?.toString().trim().isNotEmpty ?? false);
+    final imgUrl = hasPhoto ? getFullImageUrl(evidence['imageUrl']?.toString()) : '';
 
     return Container(
-      padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: isFlat ? const Color(0xFFE2E8F0) : const Color(0xFFE2E8F0)),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap: () => _showEvidenceDialog(
-              gate: gate,
-              evidence: evidence,
-              itemTitle: itemTitle,
-              masterSeq: masterSeq,
-              deviceSeq: deviceSeq,
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: SizedBox(
-                width: 48,
-                height: 48,
-                child: Image.network(
-                  imgUrl,
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) => Container(
-                    color: Colors.grey.shade200,
-                    child: const Icon(Icons.broken_image, color: Colors.grey, size: 18),
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              setState(() {
+                if (isExpanded) {
+                  _expandedPhotoNodes.remove(nodeKey);
+                } else {
+                  _expandedPhotoNodes.add(nodeKey);
+                }
+              });
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              child: Row(
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: bgTint,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Icon(icon, size: 16, color: accentColor),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                title,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF0F172A),
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (badgeText != null) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEEF2FF),
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: const Color(0xFFC7D2FE)),
+                                ),
+                                child: Text(
+                                  badgeText,
+                                  style: const TextStyle(
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF4338CA),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          deviceId,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            color: Color(0xFF475569),
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: hasPhoto ? const Color(0xFFF1F5F9) : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: hasPhoto ? const Color(0xFFCBD5E1) : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          hasPhoto ? Icons.photo_outlined : Icons.no_photography_outlined,
+                          size: 12,
+                          color: hasPhoto ? const Color(0xFF334155) : const Color(0xFF94A3B8),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          hasPhoto ? 'Photo' : 'None',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: hasPhoto ? const Color(0xFF334155) : const Color(0xFF94A3B8),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          isExpanded ? Icons.expand_less : Icons.expand_more,
+                          size: 14,
+                          color: hasPhoto ? const Color(0xFF475569) : const Color(0xFF94A3B8),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  lat != null && lng != null
-                      ? 'GPS: ${(lat as num).toStringAsFixed(4)}, ${(lng as num).toStringAsFixed(4)}'
-                      : 'Site Photo Attached',
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
-                ),
-                Text(
-                  evidence['createdAt'] != null
-                      ? 'Recorded: ${_formatDateTime(evidence['createdAt'])}'
-                      : 'Uploaded at setup • Tap to zoom',
-                  style: const TextStyle(fontSize: 9.5, color: Color(0xFF64748B)),
-                ),
-              ],
+          if (isExpanded) ...[
+            const Divider(height: 1, color: Color(0xFFF1F5F9)),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: !hasPhoto
+                  ? Row(
+                      children: [
+                        const Icon(Icons.photo_camera_back_outlined, size: 15, color: Color(0xFF94A3B8)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            emptyLabel,
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                          ),
+                        ),
+                      ],
+                    )
+                  : InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => _showEvidenceDialog(
+                        gate: gate,
+                        evidence: evidence,
+                        itemTitle: '$title ($deviceId)',
+                        masterSeq: masterSeq,
+                        deviceSeq: deviceSeq,
+                      ),
+                      child: Stack(
+                        alignment: Alignment.bottomRight,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: SizedBox(
+                              height: 140,
+                              width: double.infinity,
+                              child: Image.network(
+                                imgUrl,
+                                fit: BoxFit.cover,
+                                errorBuilder: (context, error, stackTrace) => Container(
+                                  color: Colors.grey.shade100,
+                                  alignment: Alignment.center,
+                                  child: const Icon(Icons.broken_image_outlined, color: Colors.grey, size: 24),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Container(
+                            margin: const EdgeInsets.all(6),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.65),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.zoom_in, size: 12, color: Colors.white),
+                                SizedBox(width: 4),
+                                Text(
+                                  'Tap to zoom',
+                                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Colors.white),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
             ),
-          ),
-          OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-            ),
-            onPressed: () => _showEvidenceDialog(
-              gate: gate,
-              evidence: evidence,
-              itemTitle: itemTitle,
-              masterSeq: masterSeq,
-              deviceSeq: deviceSeq,
-            ),
-            child: const Text('View Photo', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold)),
-          ),
+          ],
         ],
       ),
     );
@@ -2686,13 +2728,6 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
           }).toList()
         : allOperationalCycles;
 
-    final lcNumber = (gate['lcNumber'] != null && gate['lcNumber'].toString().trim().isNotEmpty)
-        ? gate['lcNumber'].toString().replaceAll(RegExp(r'^#+'), '')
-        : ((gate['masterSerialNumber'] != null && gate['masterSerialNumber'] != 'Unassigned')
-            ? gate['masterSerialNumber'].toString().replaceAll(RegExp(r'^#+'), '')
-            : 'LC-GATE');
-    final locationName = gate['name'] ?? gate['locationName'] ?? '';
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2716,12 +2751,12 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                   decoration: BoxDecoration(
                     color: (isUnconfigured || isNoTelemetry)
                         ? const Color(0xFFF1F5F9)
-                        : (isOpen ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7)),
+                        : (isOpen ? const Color(0xFFDCFCE7) : const Color(0xFFFEE2E2)),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
                       color: (isUnconfigured || isNoTelemetry)
                           ? const Color(0xFFCBD5E1)
-                          : (isOpen ? const Color(0xFFFCA5A5) : const Color(0xFF86EFAC)),
+                          : (isOpen ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5)),
                     ),
                   ),
                   child: Row(
@@ -2733,7 +2768,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                         decoration: BoxDecoration(
                           color: (isUnconfigured || isNoTelemetry)
                               ? const Color(0xFF64748B)
-                              : (isOpen ? const Color(0xFFB91C1C) : const Color(0xFF15803D)),
+                              : (isOpen ? const Color(0xFF15803D) : const Color(0xFFB91C1C)),
                           shape: BoxShape.circle,
                         ),
                       ),
@@ -2752,7 +2787,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                             fontWeight: FontWeight.w800,
                             color: (isUnconfigured || isNoTelemetry)
                                 ? const Color(0xFF475569)
-                                : (isOpen ? const Color(0xFFB91C1C) : const Color(0xFF15803D)),
+                                : (isOpen ? const Color(0xFF15803D) : const Color(0xFFB91C1C)),
                             letterSpacing: 0.4,
                           ),
                         ),
@@ -2896,7 +2931,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                                 decoration: BoxDecoration(
                                   color: isSelected
                                       ? Colors.white.withValues(alpha: 0.2)
-                                      : (mState == 'OPEN' ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7)),
+                                      : (mState == 'OPEN' ? const Color(0xFFDCFCE7) : const Color(0xFFFEE2E2)),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
@@ -2906,7 +2941,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                                     fontWeight: FontWeight.w800,
                                     color: isSelected
                                         ? Colors.white
-                                        : (mState == 'OPEN' ? const Color(0xFFB91C1C) : const Color(0xFF15803D)),
+                                        : (mState == 'OPEN' ? const Color(0xFF15803D) : const Color(0xFFB91C1C)),
                                   ),
                                 ),
                               ),
@@ -2928,127 +2963,313 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
         ],
         const SizedBox(height: 14),
 
-        // 2. Operational History Records Header
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Expanded(
-              child: Text(
-                'Opening & Closing Records',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
-              ),
+        // 2. Operational History Records Header & Date Filter
+        ...(() {
+          final Map<String, DateTime> dateMap = {};
+          for (final raw in operationalCycles) {
+            if (raw is! Map) continue;
+            final d = _cycleDate(raw);
+            if (d != null) {
+              dateMap[_dateKey(d)] = d;
+            }
+          }
+          final availableDates = dateMap.values.toList()
+            ..sort((a, b) => b.compareTo(a)); // newest first
+          final availableKeys = dateMap.keys.toSet();
+
+          DateTime? effectiveDate;
+          if (_selectedRecordDate != null && availableKeys.contains(_dateKey(_selectedRecordDate!))) {
+            effectiveDate = dateMap[_dateKey(_selectedRecordDate!)];
+          } else if (availableDates.isNotEmpty) {
+            effectiveDate = availableDates.first;
+          }
+
+          final filteredCycles = effectiveDate == null
+              ? operationalCycles
+              : operationalCycles.where((raw) {
+                  if (raw is! Map) return false;
+                  final d = _cycleDate(raw);
+                  return d != null && _dateKey(d) == _dateKey(effectiveDate!);
+                }).toList();
+
+          final currentIdx = effectiveDate == null
+              ? -1
+              : availableDates.indexWhere((d) => _dateKey(d) == _dateKey(effectiveDate!));
+          final canGoPrev = currentIdx >= 0 && currentIdx < availableDates.length - 1;
+          final canGoNext = currentIdx > 0;
+
+          return <Widget>[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Opening & Closing Records',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (filteredCycles.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: const Color(0xFFCBD5E1)),
+                    ),
+                    child: Text(
+                      '${filteredCycles.length} ${filteredCycles.length == 1 ? 'record' : 'records'}',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
+                    ),
+                  ),
+              ],
             ),
-            const SizedBox(width: 8),
-            if (operationalCycles.isNotEmpty)
+            if (effectiveDate != null) ...[
+              const SizedBox(height: 10),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFFCBD5E1)),
-                ),
-                child: Text(
-                  '${operationalCycles.length} records',
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 12),
-
-        // 3. Operational Records List or Empty State
-        if (_loadingTelemetry && operationalCycles.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 40),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (operationalCycles.isEmpty)
-          _buildEmptyCard(
-            icon: Icons.history_toggle_off_rounded,
-            title: 'No Operational Records Yet',
-            message: 'Gate opening and closing cycles are logged automatically upon boom barrier operation.',
-          )
-        else
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: operationalCycles.length,
-            separatorBuilder: (context, index) => const SizedBox(height: 10),
-            itemBuilder: (context, index) {
-              final raw = operationalCycles[index];
-              if (raw is! Map) return const SizedBox.shrink();
-              final cycle = Map<String, dynamic>.from(raw);
-
-              final cycleStatus = (cycle['status']?.toString().toUpperCase()) ?? (cycle['closedAt'] == null ? 'OPEN' : '—');
-              final isCycleOpen = cycleStatus == 'OPEN' || cycle['closedAt'] == null;
-
-              DateTime? openedAt;
-              if (cycle['openedAt'] != null) {
-                openedAt = DateTime.tryParse(cycle['openedAt'].toString())?.toLocal();
-              }
-              DateTime? closedAt;
-              if (cycle['closedAt'] != null) {
-                closedAt = DateTime.tryParse(cycle['closedAt'].toString())?.toLocal();
-              }
-
-              final openedAtStr = _formatLogTime(openedAt);
-              final closedAtStr = isCycleOpen ? 'In Progress' : _formatLogTime(closedAt);
-              final durationStr = cycle['formattedDuration']?.toString() ??
-                  (cycle['durationSeconds'] != null ? '${cycle['durationSeconds']}s' : '—');
-              final trainNumber = cycle['trainNumber']?.toString();
-              final rawOp = cycle['openedBy']?.toString() ?? cycle['closedBy']?.toString();
-              final operatorName = (rawOp != null &&
-                      rawOp.trim().isNotEmpty &&
-                      !rawOp.contains('AWS IoT') &&
-                      !rawOp.toLowerCase().contains('automated'))
-                  ? rawOp.trim()
-                  : null;
-
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: const Color(0xFFE2E8F0)),
-                  boxShadow: const [
-                    BoxShadow(color: Color(0x04000000), offset: Offset(0, 1), blurRadius: 2),
+                ),
+                child: Row(
+                  children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      icon: Icon(
+                        Icons.chevron_left,
+                        size: 20,
+                        color: canGoPrev ? const Color(0xFF0F172A) : const Color(0xFFCBD5E1),
+                      ),
+                      tooltip: 'Previous available date',
+                      onPressed: canGoPrev
+                          ? () => setState(() => _selectedRecordDate = availableDates[currentIdx + 1])
+                          : null,
+                    ),
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: effectiveDate!,
+                            firstDate: availableDates.last,
+                            lastDate: availableDates.first,
+                            selectableDayPredicate: (day) => availableKeys.contains(_dateKey(day)),
+                          );
+                          if (picked != null && mounted) {
+                            setState(() => _selectedRecordDate = DateTime(picked.year, picked.month, picked.day));
+                          }
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.calendar_today_outlined, size: 14, color: AppColors.primary),
+                              const SizedBox(width: 8),
+                              Text(
+                                _formatDateLabel(effectiveDate),
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF0F172A),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(Icons.arrow_drop_down, size: 18, color: Color(0xFF64748B)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      icon: Icon(
+                        Icons.chevron_right,
+                        size: 20,
+                        color: canGoNext ? const Color(0xFF0F172A) : const Color(0xFFCBD5E1),
+                      ),
+                      tooltip: 'Next available date',
+                      onPressed: canGoNext
+                          ? () => setState(() => _selectedRecordDate = availableDates[currentIdx - 1])
+                          : null,
+                    ),
                   ],
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Header: LC Number & Status Badge
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              ),
+            ],
+            const SizedBox(height: 12),
+
+            // 3. Operational Records List or Empty State
+            if (_loadingTelemetry && operationalCycles.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 40),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (filteredCycles.isEmpty)
+              _buildEmptyCard(
+                icon: Icons.history_toggle_off_rounded,
+                title: 'No Operational Records Yet',
+                message: 'Gate opening and closing cycles are logged automatically upon boom barrier operation.',
+              )
+            else
+              ListView.separated(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: filteredCycles.length,
+                separatorBuilder: (context, index) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
+                  final raw = filteredCycles[index];
+                  if (raw is! Map) return const SizedBox.shrink();
+                  final cycle = Map<String, dynamic>.from(raw);
+
+                  final cycleStatus = (cycle['status']?.toString().toUpperCase()) ?? (cycle['closedAt'] == null ? 'OPEN' : '—');
+                  final isCycleOpen = cycleStatus == 'OPEN' || cycle['closedAt'] == null;
+
+                  DateTime? openedAt;
+                  if (cycle['openedAt'] != null) {
+                    openedAt = DateTime.tryParse(cycle['openedAt'].toString())?.toLocal();
+                  }
+                  DateTime? closedAt;
+                  if (cycle['closedAt'] != null) {
+                    closedAt = DateTime.tryParse(cycle['closedAt'].toString())?.toLocal();
+                  }
+
+                  final openedAtStr = _formatTimeOnly(openedAt);
+                  final closedAtStr = isCycleOpen ? 'In Progress' : _formatTimeOnly(closedAt);
+                  final durationStr = cycle['formattedDuration']?.toString() ??
+                      (cycle['durationSeconds'] != null ? '${cycle['durationSeconds']}s' : '—');
+                  final trainNumber = cycle['trainNumber']?.toString();
+                  final rawOp = cycle['openedBy']?.toString() ?? cycle['closedBy']?.toString();
+                  final operatorName = (rawOp != null &&
+                          rawOp.trim().isNotEmpty &&
+                          !rawOp.contains('AWS IoT') &&
+                          !rawOp.toLowerCase().contains('automated'))
+                      ? rawOp.trim()
+                      : null;
+                  final masterTag = (isMultiMaster &&
+                          (raw['masterSerial'] ?? raw['thingName']) != null &&
+                          (raw['masterSerial'] ?? raw['thingName']).toString().trim().isNotEmpty)
+                      ? (raw['masterSerial'] ?? raw['thingName']).toString().replaceAll(RegExp(r'^#+'), '')
+                      : null;
+
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isCycleOpen ? const Color(0xFF86EFAC) : const Color(0xFFE2E8F0),
+                      ),
+                      boxShadow: const [
+                        BoxShadow(color: Color(0x04000000), offset: Offset(0, 1), blurRadius: 2),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  lcNumber,
-                                  overflow: TextOverflow.ellipsis,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'OPEN',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF64748B),
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    openedAtStr,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      fontFamily: 'monospace',
+                                      color: Color(0xFF0F172A),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'CLOSE',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF64748B),
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    closedAtStr,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      fontFamily: isCycleOpen ? null : 'monospace',
+                                      color: isCycleOpen ? const Color(0xFF15803D) : const Color(0xFF0F172A),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                const Text(
+                                  'DURATION',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF64748B),
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  durationStr,
                                   style: const TextStyle(
+                                    fontSize: 13.5,
                                     fontWeight: FontWeight.w800,
-                                    fontSize: 14.5,
                                     color: AppColors.primary,
                                   ),
                                 ),
-                              ),
-                              if (isMultiMaster &&
-                                  (raw['masterSerial'] ?? raw['thingName']) != null &&
-                                  (raw['masterSerial'] ?? raw['thingName']).toString().trim().isNotEmpty) ...[
-                                const SizedBox(width: 6),
+                              ],
+                            ),
+                          ],
+                        ),
+                        if (masterTag != null ||
+                            (trainNumber != null && trainNumber.isNotEmpty) ||
+                            (operatorName != null && operatorName.isNotEmpty)) ...[
+                          const SizedBox(height: 8),
+                          const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              if (masterTag != null) ...[
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                   decoration: BoxDecoration(
                                     color: const Color(0xFFE0E7FF),
                                     borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(color: const Color(0xFFC7D2FE)),
                                   ),
                                   child: Text(
-                                    (raw['masterSerial'] ?? raw['thingName']).toString().replaceAll(RegExp(r'^#+'), ''),
+                                    masterTag,
                                     style: const TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,
@@ -3056,167 +3277,67 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                                     ),
                                   ),
                                 ),
+                                const SizedBox(width: 8),
+                              ],
+                              if (trainNumber != null && trainNumber.isNotEmpty) ...[
+                                const Icon(Icons.train, size: 12, color: Color(0xFF64748B)),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    trainNumber,
+                                    style: const TextStyle(fontSize: 10.5, color: Color(0xFF64748B), fontStyle: FontStyle.italic),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ] else
+                                const Spacer(),
+                              if (operatorName != null && operatorName.isNotEmpty) ...[
+                                const Icon(Icons.person_outline, size: 12, color: Color(0xFF64748B)),
+                                const SizedBox(width: 3),
+                                Text(
+                                  operatorName,
+                                  style: const TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
+                                ),
                               ],
                             ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: isCycleOpen ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isCycleOpen ? const Color(0xFFFCA5A5) : const Color(0xFF86EFAC),
-                            ),
-                          ),
-                          child: Text(
-                            isCycleOpen ? 'OPEN' : cycleStatus,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.bold,
-                              color: isCycleOpen ? const Color(0xFFB91C1C) : const Color(0xFF15803D),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (locationName.isNotEmpty) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        locationName,
-                        style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-
-                    // Timestamps & Duration Row
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Opened: $openedAtStr',
-                          style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace', color: Color(0xFF334155)),
-                        ),
-                        Text(
-                          'Closed: $closedAtStr',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontFamily: 'monospace',
-                            color: isCycleOpen ? const Color(0xFFDC2626) : const Color(0xFF334155),
-                            fontWeight: isCycleOpen ? FontWeight.bold : FontWeight.normal,
-                          ),
-                        ),
-                        Text(
-                          durationStr,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF0F172A),
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    if ((trainNumber != null && trainNumber.isNotEmpty) || (operatorName != null && operatorName.isNotEmpty)) ...[
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          if (trainNumber != null && trainNumber.isNotEmpty) ...[
-                            const Icon(Icons.train, size: 12, color: Color(0xFF64748B)),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                trainNumber,
-                                style: const TextStyle(fontSize: 10.5, color: Color(0xFF64748B), fontStyle: FontStyle.italic),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                          if (operatorName != null && operatorName.isNotEmpty) ...[
-                            const SizedBox(width: 8),
-                            const Icon(Icons.person_outline, size: 12, color: Color(0xFF64748B)),
-                            const SizedBox(width: 3),
-                            Text(
-                              operatorName,
-                              style: const TextStyle(fontSize: 10, color: Color(0xFF64748B)),
-                            ),
-                          ],
                         ],
-                      ),
-                    ],
-                  ],
-                ),
-              );
-            },
-          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+          ];
+        })(),
       ],
     );
   }
 
-  String _formatLogTime(DateTime? dt) {
-    if (dt == null) return '—';
-    final now = DateTime.now();
-    final isToday = dt.year == now.year && dt.month == now.month && dt.day == now.day;
-    final timeStr = '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
-    if (isToday) return timeStr;
+  DateTime? _cycleDate(Map raw) {
+    final ts = raw['openedAt'] ?? raw['closedAt'];
+    if (ts == null) return null;
+    final dt = DateTime.tryParse(ts.toString())?.toLocal();
+    if (dt == null) return null;
+    return DateTime(dt.year, dt.month, dt.day);
+  }
+
+  String _dateKey(DateTime dt) =>
+      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  String _formatDateLabel(DateTime dt) {
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return '${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} $timeStr';
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(dt.year, dt.month, dt.day);
+    final base = '${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}';
+    if (target == today) return 'Today • $base';
+    if (target == today.subtract(const Duration(days: 1))) return 'Yesterday • $base';
+    return base;
   }
 
-  // Section Card Builder
-  Widget _buildSectionCard({
-    required String title,
-    required IconData icon,
-    required Color iconColor,
-    required List<Widget> children,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-        boxShadow: const [
-          BoxShadow(color: Color(0x06000000), offset: Offset(0, 1), blurRadius: 2),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, size: 16, color: iconColor),
-              const SizedBox(width: 6),
-              Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Color(0xFF0F172A))),
-            ],
-          ),
-          const SizedBox(height: 12),
-          ...children,
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFieldRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
-    );
+  String _formatTimeOnly(DateTime? dt) {
+    if (dt == null) return '—';
+    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
   }
 
   Widget _buildEmptyCard({

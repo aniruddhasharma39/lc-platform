@@ -2810,65 +2810,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               const SizedBox(height: 12),
             ],
 
-            // Duty Roster Quick Access Card
-            InkWell(
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => DutyRosterScreen(user: widget.user)),
-                );
-              },
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFCBD5E1)),
-                  boxShadow: [
-                    BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 6, offset: const Offset(0, 2)),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEFF6FF),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(Icons.assignment_ind_rounded, color: Color(0xFF1D4ED8), size: 22),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _cleanedRole.contains('gateman')
-                                ? 'My Duty Shifts'
-                                : (_isFieldSupervisor ? 'Gate Duty Roster & Shifts' : 'Division Duty Roster & Shifts'),
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF0F172A)),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _cleanedRole.contains('gateman')
-                                ? 'View your assigned LC Gate shifts & duty timings'
-                                : (_isFieldSupervisor
-                                    ? 'Allocate daily gate duty roster & notify Gatemen'
-                                    : 'Division LC Gate duty roster & shift oversight'),
-                            style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.primary),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-
             // Shift Attendance (Biometric Check-In / Check-Out) Quick Access Card (Strictly For Gateman & Restkeeper)
             if (_isAttendanceStaff) ...[
               InkWell(
@@ -2923,64 +2864,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 16),
             ],
-            if (_canViewGateStaffingMonitor) ...[
-              const SizedBox(height: 10),
-              InkWell(
-                onTap: () async {
-                  final nav = Navigator.of(context);
-                  final token = await _getToken();
-                  if (!mounted) return;
-                  await nav.push(
-                    MaterialPageRoute(builder: (_) => SupervisorAttendanceScreen(user: widget.user, token: token)),
-                  );
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFCBD5E1)),
-                    boxShadow: [
-                      BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 6, offset: const Offset(0, 2)),
-                    ],
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEFF6FF),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(Icons.grid_view_rounded, color: Color(0xFF2563EB), size: 22),
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Station Gate Staffing Monitor',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF0F172A)),
-                            ),
-                            SizedBox(height: 2),
-                            Text(
-                              'Live gate attendance matrix & 1-tap manual approvals',
-                              style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.primary),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
 
             // Top KPI Metric Cards Grid (6 Metric Tiles)
             Row(
@@ -3019,8 +2904,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     title: 'Currently Opened',
                     value: _loadingSummary ? '-' : '$totalOpenGates',
                     icon: Icons.lock_open_rounded,
-                    iconColor: const Color(0xFFDC2626),
-                    iconBg: const Color(0xFFFEE2E2),
+                    iconColor: const Color(0xFF059669),
+                    iconBg: const Color(0xFFD1FAE5),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -3029,8 +2914,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     title: 'Currently Closed',
                     value: _loadingSummary ? '-' : '$totalClosedGates',
                     icon: Icons.lock_rounded,
-                    iconColor: const Color(0xFF059669),
-                    iconBg: const Color(0xFFD1FAE5),
+                    iconColor: const Color(0xFFDC2626),
+                    iconBg: const Color(0xFFFEE2E2),
                   ),
                 ),
               ],
@@ -3186,37 +3071,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
               )
             else
               SizedBox(
-                height: 260,
+                height: 158,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: gates.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 14),
+                  separatorBuilder: (_, __) => const SizedBox(width: 12),
                   itemBuilder: (context, index) {
                     final raw = gates[index];
                     if (raw is! Map) return const SizedBox.shrink();
                     final gate = Map<String, dynamic>.from(raw);
                     final gateId = gate['id'] is int ? gate['id'] as int : int.tryParse(gate['id']?.toString() ?? '') ?? 0;
                     final lcNumber = gate['lcNumber']?.toString() ?? 'LC-GATE';
-                    final location = gate['locationName'] ?? '';
-                    final zone = gate['zone'] ?? '';
-                    final division = gate['division'] ?? '';
                     final gateStatus = (gate['status'] ?? 'NO_TELEMETRY').toString().toUpperCase();
                     final isOpen = gateStatus == 'OPEN';
                     final isClosed = gateStatus == 'CLOSED';
                     final isNoTelemetry = !isOpen && !isClosed;
                     final todayCycles = gate['todayCycles'] ?? 0;
-                    final totalCycles = gate['totalCycles'] ?? 0;
-                    final gateAvgOpen = gate['avgOpenFormatted']?.toString() ?? '--';
-                    final gateAvgClosed = gate['avgClosedFormatted']?.toString() ?? '--';
                     final lastClosedFormatted = gate['lastClosedFormatted'] ?? 'No recorded closure';
-                    final isSolar = gate['powerSource'] == 'SOLAR';
                     final isSelected = _activeGateId == gateId;
 
                     return InkWell(
                       onTap: () => _navigateToGate(gateId, 'about'),
                       borderRadius: BorderRadius.circular(14),
                       child: Container(
-                        width: 295,
+                        width: 245,
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: isSelected ? const Color(0xFFF0F9FF) : Colors.white,
@@ -3228,8 +3106,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           boxShadow: [
                             BoxShadow(
                               color: isSelected
-                                  ? const Color(0xFF0284C7).withOpacity(0.12)
-                                  : Colors.black.withOpacity(0.03),
+                                  ? const Color(0xFF0284C7).withValues(alpha: 0.12)
+                                  : Colors.black.withValues(alpha: 0.03),
                               blurRadius: 8,
                               offset: const Offset(0, 3),
                             )
@@ -3239,80 +3117,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            // Header Row
+                            // 1. LC Gate No. + OPEN/CLOSE state
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Flexible(
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Flexible(
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFF0F172A),
-                                            borderRadius: BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            lcNumber,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 12,
-                                            ),
-                                          ),
-                                        ),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0F172A),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      lcNumber,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12.5,
                                       ),
-                                      if (isSolar) ...[
-                                        const SizedBox(width: 6),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: Colors.amber.shade50,
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(Icons.wb_sunny_rounded, size: 10, color: Colors.amber.shade800),
-                                              const SizedBox(width: 2),
-                                              Text(
-                                                'Solar',
-                                                style: TextStyle(
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Colors.amber.shade800,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ],
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 8),
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                   decoration: BoxDecoration(
                                     color: isNoTelemetry
                                         ? const Color(0xFFF1F5F9)
-                                        : (isOpen ? const Color(0xFFFEE2E2) : const Color(0xFFD1FAE5)),
+                                        : (isOpen ? const Color(0xFFD1FAE5) : const Color(0xFFFEE2E2)),
                                     borderRadius: BorderRadius.circular(12),
                                     border: Border.all(
                                       color: isNoTelemetry
                                           ? const Color(0xFFCBD5E1)
-                                          : (isOpen ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0)),
+                                          : (isOpen ? const Color(0xFFA7F3D0) : const Color(0xFFFECACA)),
                                     ),
                                   ),
                                   child: Text(
-                                    isNoTelemetry ? '● WAITING FOR STATUS' : (isOpen ? '● OPEN' : '● CLOSED'),
+                                    isNoTelemetry ? '● WAITING' : (isOpen ? '● OPEN' : '● CLOSED'),
                                     style: TextStyle(
                                       color: isNoTelemetry
                                           ? const Color(0xFF475569)
-                                          : (isOpen ? const Color(0xFFDC2626) : const Color(0xFF059669)),
+                                          : (isOpen ? const Color(0xFF059669) : const Color(0xFFDC2626)),
                                       fontSize: 10,
                                       fontWeight: FontWeight.bold,
                                     ),
@@ -3321,38 +3167,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ],
                             ),
 
-                            // Location
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  location,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: Color(0xFF0F172A),
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  [
-                                    if (zone.toString().isNotEmpty) zone.toString(),
-                                    if (division.toString().isNotEmpty) '$division Division',
-                                  ].join(' • ').isEmpty
-                                      ? '—'
-                                      : [
-                                          if (zone.toString().isNotEmpty) zone.toString(),
-                                          if (division.toString().isNotEmpty) '$division Division',
-                                        ].join(' • '),
-                                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-
-                            // Metric Box with Cycles & Average Open/Closed Timings
+                            // 2. Cycles Today
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                               decoration: BoxDecoration(
@@ -3360,102 +3175,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(color: Colors.grey.shade200),
                               ),
-                              child: Column(
+                              child: Row(
                                 children: [
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          const Icon(Icons.history, color: Color(0xFF0284C7), size: 18),
-                                          const SizedBox(width: 8),
-                                          Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              const Text(
-                                                'CYCLES TODAY',
-                                                style: TextStyle(
-                                                  fontSize: 9,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Colors.grey,
-                                                ),
-                                              ),
-                                              Text(
-                                                '$todayCycles times',
-                                                style: const TextStyle(
-                                                  fontSize: 13,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Color(0xFF0F172A),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                      Text(
-                                        'Total: $totalCycles',
-                                        style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFF1F5F9),
-                                      borderRadius: BorderRadius.circular(6),
+                                  const Icon(Icons.history, color: Color(0xFF0284C7), size: 17),
+                                  const SizedBox(width: 8),
+                                  const Text(
+                                    'CYCLES TODAY',
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.grey,
                                     ),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Flexible(
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const Icon(Icons.lock_open, size: 11, color: Color(0xFF0284C7)),
-                                              const SizedBox(width: 3),
-                                              Flexible(
-                                                child: Text(
-                                                  'Avg Open: $gateAvgOpen',
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        Container(width: 1, height: 12, margin: const EdgeInsets.symmetric(horizontal: 4), color: Colors.grey.shade300),
-                                        Flexible(
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const Icon(Icons.lock_outline, size: 11, color: Color(0xFFD97706)),
-                                              const SizedBox(width: 3),
-                                              Flexible(
-                                                child: Text(
-                                                  'Avg Closed: $gateAvgClosed',
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    '$todayCycles',
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF0F172A),
                                     ),
                                   ),
                                 ],
                               ),
                             ),
 
-                            // Last Closed Time
+                            // 3. Last Close of the Gate
                             Row(
                               children: [
                                 Icon(Icons.schedule, size: 13, color: Colors.grey.shade500),
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 5),
                                 Expanded(
                                   child: Text(
-                                    'Last Closed: $lastClosedFormatted',
+                                    'Last Close: $lastClosedFormatted',
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: Colors.grey.shade700,
@@ -3465,25 +3217,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
+                                Icon(Icons.chevron_right, size: 16, color: Colors.grey.shade400),
                               ],
-                            ),
-
-                            // Full-width Action Button
-                            SizedBox(
-                              width: double.infinity,
-                              child: ElevatedButton.icon(
-                                onPressed: () => _navigateToGate(gateId, 'about'),
-                                icon: const Icon(Icons.info_outline, size: 14),
-                                label: const Text('View Gate Details & Logs', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF0F172A),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(vertical: 7),
-                                  minimumSize: Size.zero,
-                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                                ),
-                              ),
                             ),
                           ],
                         ),
@@ -3561,23 +3296,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             width: 8,
                             height: 8,
                             decoration: const BoxDecoration(
-                              color: Color(0xFF059669),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Text('$totalClosedGates', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF059669))),
-                          const SizedBox(width: 8),
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
                               color: Color(0xFFDC2626),
                               shape: BoxShape.circle,
                             ),
                           ),
                           const SizedBox(width: 4),
-                          Text('$totalOpenGates', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFDC2626))),
+                          Text('$totalClosedGates', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFDC2626))),
+                          const SizedBox(width: 8),
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF059669),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text('$totalOpenGates', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF059669))),
                         ],
                       ),
                     ],

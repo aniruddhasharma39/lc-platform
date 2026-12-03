@@ -775,7 +775,7 @@ class _DeviceRegistryScreenState extends State<DeviceRegistryScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: isClosed ? const Color(0xFFDCFCE7) : const Color(0xFFFEE2E2),
+                      color: isClosed ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7),
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
@@ -783,7 +783,7 @@ class _DeviceRegistryScreenState extends State<DeviceRegistryScreen> {
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.bold,
-                        color: isClosed ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
+                        color: isClosed ? const Color(0xFFB91C1C) : const Color(0xFF15803D),
                       ),
                     ),
                   ),

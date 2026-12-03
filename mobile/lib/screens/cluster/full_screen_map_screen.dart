@@ -230,12 +230,12 @@ class _FullScreenMapScreenState extends State<FullScreenMapScreen> {
                     decoration: BoxDecoration(
                       color: isUnconfigured
                           ? const Color(0xFFFEF3C7)
-                          : (isOpen ? const Color(0xFFFEE2E2) : const Color(0xFFD1FAE5)),
+                          : (isOpen ? const Color(0xFFD1FAE5) : const Color(0xFFFEE2E2)),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: isUnconfigured
                             ? const Color(0xFFFDE68A)
-                            : (isOpen ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0)),
+                            : (isOpen ? const Color(0xFFA7F3D0) : const Color(0xFFFECACA)),
                       ),
                     ),
                     child: Text(
@@ -243,7 +243,7 @@ class _FullScreenMapScreenState extends State<FullScreenMapScreen> {
                       style: TextStyle(
                         color: isUnconfigured
                             ? const Color(0xFFD97706)
-                            : (isOpen ? const Color(0xFFDC2626) : const Color(0xFF059669)),
+                            : (isOpen ? const Color(0xFF059669) : const Color(0xFFDC2626)),
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                       ),
@@ -419,7 +419,7 @@ class _FullScreenMapScreenState extends State<FullScreenMapScreen> {
                   final isOpen = !isUnconfigured && g['status'] == 'OPEN';
                   final color = isUnconfigured
                       ? const Color(0xFFD97706)
-                      : (isOpen ? const Color(0xFFDC2626) : const Color(0xFF059669));
+                      : (isOpen ? const Color(0xFF059669) : const Color(0xFFDC2626));
                   final lcNumber = (g['lcNumber'] != null && g['lcNumber'].toString().trim().isNotEmpty)
                       ? g['lcNumber'].toString().replaceAll(RegExp(r'^#+'), '')
                       : ((g['masterSerialNumber'] != null && g['masterSerialNumber'] != 'Unassigned')
@@ -512,28 +512,28 @@ class _FullScreenMapScreenState extends State<FullScreenMapScreen> {
                         width: 9,
                         height: 9,
                         decoration: const BoxDecoration(
-                          color: Color(0xFF059669),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        'Closed ($closedCount)',
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF059669)),
-                      ),
-                      const SizedBox(width: 14),
-                      Container(
-                        width: 9,
-                        height: 9,
-                        decoration: const BoxDecoration(
                           color: Color(0xFFDC2626),
                           shape: BoxShape.circle,
                         ),
                       ),
                       const SizedBox(width: 5),
                       Text(
-                        'Opened ($openCount)',
+                        'Closed ($closedCount)',
                         style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFFDC2626)),
+                      ),
+                      const SizedBox(width: 14),
+                      Container(
+                        width: 9,
+                        height: 9,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF059669),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Opened ($openCount)',
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF059669)),
                       ),
                       if (unconfiguredCount > 0) ...[
                         const SizedBox(width: 14),
