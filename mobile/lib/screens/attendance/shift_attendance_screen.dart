@@ -1378,11 +1378,6 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          const Text(
-            'If biometric matching fails due to pitch-black cabins or weak 2G signals at remote LC gates, submit a manual attendance request.',
-            style: TextStyle(fontSize: 12, color: Color(0xFFB45309), height: 1.3),
-          ),
           const SizedBox(height: 10),
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
