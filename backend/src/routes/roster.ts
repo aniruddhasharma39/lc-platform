@@ -1419,17 +1419,98 @@ router.post('/publish-weekly', async (req: any, res, next) => {
     const results = [];
 
     // -------------------------------------------------------------
-    // MODE: PERMANENT (Sets 52-week recurring Master Cycle)
+    // MODE: PERMANENT (Sets 52-week recurring Master Cycle OR full-year dated ABC matrix)
     // -------------------------------------------------------------
     if (mode === 'PERMANENT') {
+      const concreteDatedItems = data.assignments.filter(
+        (a) => a.date && /^\d{4}-\d{2}-\d{2}$/.test(a.date)
+      );
+
+      if (concreteDatedItems.length > 0) {
+        const concreteDates = Array.from(
+          new Set(concreteDatedItems.map((a) => a.date as string))
+        );
+
+        await prisma.gateDutyRoster.deleteMany({
+          where: {
+            gateId: data.gateId,
+            date: { in: concreteDates },
+            isPermanent: false,
+          },
+        });
+
+        const bulkRows: any[] = [];
+        for (const item of concreteDatedItems) {
+          if (item.shiftCode === '-') continue;
+          const targetUserId = item.gatemanId ?? item.gatemanUserId ?? 0;
+          if (!targetUserId) continue;
+
+          const resolvedShiftName =
+            item.shiftName ||
+            (item.shiftCode === '06-14' ? 'Morning Shift (06:00 - 14:00)' :
+             item.shiftCode === '14-22' ? 'Evening Shift (14:00 - 22:00)' :
+             item.shiftCode === '22-06' ? 'Night Shift (22:00 - 06:00)' :
+             item.shiftCode === '08-20' ? 'Day Shift (08:00 - 20:00)' :
+             item.shiftCode === '20-08' ? 'Night Shift (20:00 - 08:00)' :
+             item.shiftCode === '07-19' ? 'Day Shift (07:00 - 19:00)' :
+             item.shiftCode === '19-24' ? 'Evening Shift (19:00 - 24:00)' :
+             item.shiftCode === '00-07' ? 'Night Shift (00:00 - 07:00)' :
+             item.shiftCode === 'W/R' ? 'Weekly Rest (W/R)' :
+             item.shiftCode === 'N/R' ? 'Night Rest (N/R)' : `Shift ${item.shiftCode}`);
+
+          const resolvedTimes = resolveRosterTimesFallback(item.shiftCode, item.startTime, item.endTime);
+
+          bulkRows.push({
+            gateId: data.gateId,
+            stationId,
+            date: item.date as string,
+            shiftName: resolvedShiftName,
+            startTime: resolvedTimes.startTime,
+            endTime: resolvedTimes.endTime,
+            gatemanUserId: targetUserId,
+            createdById: req.user.id,
+            weekStartDate: data.weekStartDate || concreteDates[0],
+            dayOfWeek: item.dayOfWeek,
+            shiftCode: item.shiftCode,
+            isPermanent: false,
+            isSplitShift: item.isSplitShift || false,
+            secondaryStart: item.secondaryStart || null,
+            secondaryEnd: item.secondaryEnd || null,
+          });
+        }
+
+        if (bulkRows.length > 0) {
+          await prisma.gateDutyRoster.createMany({
+            data: bulkRows,
+            skipDuplicates: true,
+          });
+        }
+
+        await prisma.auditLog.create({
+          data: {
+            userId: req.user.id,
+            action: 'PUBLISH_ANNUAL_ROSTER',
+            details: `Published ${bulkRows.length} dated shifts across ${concreteDates.length} day(s) for LC Gate ${gate.lcNumber} by ${req.user.role}`,
+          },
+        });
+
+        return res.json({
+          success: true,
+          mode: 'SPECIFIC_WEEK',
+          count: bulkRows.length,
+          message: `Annual roster (${bulkRows.length} shifts across ${concreteDates.length} days) published successfully.`,
+        });
+      }
+
       // Clear old permanent entries for this gate so new master cycle cleanly replaces it
       await prisma.gateDutyRoster.deleteMany({
         where: {
           gateId: data.gateId,
-          isPermanent: true,
+          OR: [{ isPermanent: true }, { date: 'PERMANENT' }],
         },
       });
 
+      const seenPermKeys = new Set<string>();
       for (const item of data.assignments) {
         if (item.shiftCode === '-') continue;
 
@@ -1440,6 +1521,10 @@ router.post('/publish-weekly', async (req: any, res, next) => {
         const permShiftName: string = (item.shiftName && item.shiftName.trim() && !item.shiftName.includes('_'))
           ? item.shiftName.trim()
           : (item.shiftCode && item.shiftCode !== '-' ? `${item.dayOfWeek || 'Shift'} (${item.shiftCode})` : (item.dayOfWeek || 'General Shift'));
+
+        const dedupKey = `${targetUserId}::${permShiftName}`;
+        if (seenPermKeys.has(dedupKey)) continue;
+        seenPermKeys.add(dedupKey);
 
         const permTimes = resolveRosterTimesFallback(item.shiftCode, item.startTime, item.endTime);
 
@@ -1511,6 +1596,7 @@ router.post('/publish-weekly', async (req: any, res, next) => {
       },
     });
 
+    const bulkSpecificRows: any[] = [];
     for (const item of data.assignments) {
       if (item.shiftCode === '-') continue;
 
@@ -1531,39 +1617,42 @@ router.post('/publish-weekly', async (req: any, res, next) => {
 
       const resolvedTimes = resolveRosterTimesFallback(item.shiftCode, item.startTime, item.endTime);
 
-      const entry = await prisma.gateDutyRoster.create({
-        data: {
-          gateId: data.gateId,
-          stationId,
-          date: item.date || targetDates[0],
-          shiftName: resolvedShiftName,
-          startTime: resolvedTimes.startTime,
-          endTime: resolvedTimes.endTime,
-          gatemanUserId: targetUserId,
-          createdById: req.user.id,
-          weekStartDate: data.weekStartDate,
-          dayOfWeek: item.dayOfWeek,
-          shiftCode: item.shiftCode,
-          isPermanent: false,
-          isSplitShift: item.isSplitShift || false,
-          secondaryStart: item.secondaryStart || null,
-          secondaryEnd: item.secondaryEnd || null,
-        },
+      bulkSpecificRows.push({
+        gateId: data.gateId,
+        stationId,
+        date: item.date || targetDates[0],
+        shiftName: resolvedShiftName,
+        startTime: resolvedTimes.startTime,
+        endTime: resolvedTimes.endTime,
+        gatemanUserId: targetUserId,
+        createdById: req.user.id,
+        weekStartDate: data.weekStartDate,
+        dayOfWeek: item.dayOfWeek,
+        shiftCode: item.shiftCode,
+        isPermanent: false,
+        isSplitShift: item.isSplitShift || false,
+        secondaryStart: item.secondaryStart || null,
+        secondaryEnd: item.secondaryEnd || null,
       });
+    }
 
-      results.push(entry);
+    if (bulkSpecificRows.length > 0) {
+      await prisma.gateDutyRoster.createMany({
+        data: bulkSpecificRows,
+        skipDuplicates: true,
+      });
     }
 
     await prisma.auditLog.create({
       data: {
         userId: req.user.id,
         action: 'PUBLISH_SPECIFIC_WEEK_ROSTER',
-        details: `Published specific week overrides for LC Gate ${gate.lcNumber} (Week: ${data.weekStartDate}, ${results.length} assignments) by ${req.user.role}`,
+        details: `Published specific week overrides for LC Gate ${gate.lcNumber} (Week: ${data.weekStartDate}, ${bulkSpecificRows.length} assignments) by ${req.user.role}`,
       },
     });
 
     notifyRosterPublishedPush(
-      results.map(r => r.gatemanUserId),
+      bulkSpecificRows.map(r => r.gatemanUserId),
       `LC-${gate.lcNumber}`,
       data.weekStartDate,
       req.user.fullName || req.user.role || 'Supervisor'
@@ -1575,7 +1664,7 @@ router.post('/publish-weekly', async (req: any, res, next) => {
       message: `Specific week duty roster for LC Gate ${gate.lcNumber} published. Other weeks remain on their standard cycle.`,
       gateNumber: gate.lcNumber,
       weekStartDate: data.weekStartDate,
-      assignedCount: results.length,
+      assignedCount: bulkSpecificRows.length,
     });
   } catch (error) {
     next(error);

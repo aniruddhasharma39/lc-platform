@@ -2880,11 +2880,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         }).toList();
         await _saveShiftConfig('Scanned Shift Schedule', formattedTimings, targetGateId: targetGid);
       }
-      final publishMode = periodType == 'YEARLY_CYCLICAL' ? 'PERMANENT' : 'SPECIFIC_WEEK';
+      final hasConcreteDates = scannedTargetDates.isNotEmpty;
+      final publishMode = (periodType == 'YEARLY_CYCLICAL' && !hasConcreteDates) ? 'PERMANENT' : 'SPECIFIC_WEEK';
       _executePublishWeekly(
         mode: publishMode,
         overrideAssignments: scannedAssignments,
-        overrideTargetDates: periodType == 'YEARLY_CYCLICAL' ? null : scannedTargetDates,
+        overrideTargetDates: hasConcreteDates ? scannedTargetDates : null,
         overrideGateId: targetGid,
         overrideWeekStartDate: weekStartStr.isNotEmpty ? weekStartStr : _formatDate(_weeklyStartDate),
       );
