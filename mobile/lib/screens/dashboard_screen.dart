@@ -640,38 +640,43 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           child: const Icon(Icons.notifications_active, color: AppColors.primary, size: 20),
                         ),
                         const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                const Text(
-                                  'Notifications',
-                                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: AppColors.textMain),
-                                ),
-                                if (_unreadNotifsCount > 0) ...[
-                                  const SizedBox(width: 8),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.danger,
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Flexible(
                                     child: Text(
-                                      '$_unreadNotifsCount new',
-                                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                                      'Notifications',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: AppColors.textMain),
                                     ),
                                   ),
+                                  if (_unreadNotifsCount > 0) ...[
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.danger,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        '$_unreadNotifsCount new',
+                                        style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                                      ),
+                                    ),
+                                  ],
                                 ],
-                              ],
-                            ),
-                            const Text(
-                              'Swipe left/right or tap ✕ to dismiss',
-                              style: TextStyle(fontSize: 11, color: Colors.grey),
-                            ),
-                          ],
+                              ),
+                              const Text(
+                                'Swipe left/right or tap ✕ to dismiss',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11, color: Colors.grey),
+                              ),
+                            ],
+                          ),
                         ),
-                        const Spacer(),
                         if (_notifications.isNotEmpty) ...[
                           if (_notifications.any((n) => n['read'] != true && n['isRead'] != true))
                             TextButton.icon(
