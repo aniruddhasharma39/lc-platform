@@ -562,19 +562,16 @@ export async function reconcileRosterExtraction(
     throw new Error('Could not identify or associate any LC Gate in the system.');
   }
 
-  // Scope check: block sheets from a different division
+  // Scope check: verify the resolved gate's real DB division matches the user's division
+  // (Paper headers often print Zone like "CENTRAL RAILWAY" or Section like "PEN-KASU" instead of Division)
   const userDiv = (options.division || '').trim();
   if (userDiv && userDiv.toLowerCase() !== 'all divisions') {
     const cleanDiv = (d: string) => d.toLowerCase().replace(/\bdivision\b/gi, '').trim();
     const userDivClean = cleanDiv(userDiv);
     const gateDiv = (matchedGate.division || matchedGate.station?.division || '').trim();
-    const rawDiv = (raw.gate?.division || '').trim();
 
     if (gateDiv && cleanDiv(gateDiv) !== userDivClean) {
       throw new Error(`Out of scope: Gate belongs to ${gateDiv}.`);
-    }
-    if (rawDiv && cleanDiv(rawDiv) !== userDivClean && !cleanDiv(rawDiv).includes(userDivClean) && !userDivClean.includes(cleanDiv(rawDiv))) {
-      throw new Error(`Out of scope: Sheet belongs to ${rawDiv}.`);
     }
   }
 
