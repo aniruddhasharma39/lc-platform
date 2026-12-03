@@ -651,7 +651,15 @@ router.get('/gate-peers/:gateId', async (req: any, res, next) => {
     const userGates = await prisma.userGate.findMany({
       where: {
         gateId,
-        userId: { not: req.user.id }
+        userId: { not: req.user.id },
+        user: {
+          status: 'APPROVED',
+          OR: [
+            { role: { name: { in: ['Gateman', 'Restkeeper'] } } },
+            { designation: { contains: 'Gateman', mode: 'insensitive' } },
+            { designation: { contains: 'Restkeeper', mode: 'insensitive' } },
+          ],
+        },
       },
       include: {
         user: {

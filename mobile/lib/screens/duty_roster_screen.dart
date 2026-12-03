@@ -617,11 +617,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                   const SizedBox(height: 18),
                   SizedBox(
                     width: double.infinity,
-                    height: 46,
+                    height: 48,
                     child: ElevatedButton(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF0D47A1),
                         foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
                       onPressed: peers.isEmpty || selectedPeerId == null
@@ -3715,37 +3716,50 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             const SizedBox(height: 12),
           ],
 
-          // Compact 1-line override chip (only when overrides exist)
+          // Compact 1-line status chip (Published vs Custom Override)
           if (_weeklyRosterData?['hasOverridesThisWeek'] == true && !_isDutyStaff) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFFBEB),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFFDE68A)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.info_outline, size: 15, color: Color(0xFFB45309)),
-                  const SizedBox(width: 6),
-                  const Expanded(
-                    child: Text(
-                      'Custom dates active',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF92400E)),
-                    ),
+            Builder(
+              builder: (context) {
+                final hasPermanent = _weeklyRosterData?['hasPermanentMaster'] == true;
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: hasPermanent ? const Color(0xFFFFFBEB) : const Color(0xFFF0FDF4),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: hasPermanent ? const Color(0xFFFDE68A) : const Color(0xFFBBF7D0)),
                   ),
-                  if (_canManageRoster)
-                    TextButton(
-                      onPressed: () => _executePublishWeekly(mode: 'RESET'),
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        minimumSize: const Size(0, 24),
-                        visualDensity: VisualDensity.compact,
+                  child: Row(
+                    children: [
+                      Icon(
+                        hasPermanent ? Icons.info_outline : Icons.check_circle_outline,
+                        size: 15,
+                        color: hasPermanent ? const Color(0xFFB45309) : const Color(0xFF15803D),
                       ),
-                      child: const Text('Reset', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFFB45309))),
-                    ),
-                ],
-              ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          hasPermanent ? 'Custom dates active (Override)' : 'Published Roster',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: hasPermanent ? const Color(0xFF92400E) : const Color(0xFF166534),
+                          ),
+                        ),
+                      ),
+                      if (_canManageRoster && hasPermanent)
+                        TextButton(
+                          onPressed: () => _executePublishWeekly(mode: 'RESET'),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            minimumSize: const Size(0, 24),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: const Text('Reset', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFFB45309))),
+                        ),
+                    ],
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 10),
           ],
@@ -3848,7 +3862,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                             final bgChipColor = colors['bg']!;
 
                             final cellData = (staff['schedule'] as Map<String, dynamic>?)?[dayOfWeek];
-                            final isOverride = cellData?['isOverride'] == true;
+                            final hasPermanentMaster = _weeklyRosterData?['hasPermanentMaster'] == true;
+                            final isOverride = hasPermanentMaster && cellData?['isOverride'] == true;
                             final resolvedTiming = _resolveShiftTimingFromCode(code);
                             final startTime = (cellData?['startTime']?.toString().isNotEmpty == true && cellData?['shiftCode'] == code)
                                 ? cellData!['startTime'].toString()
