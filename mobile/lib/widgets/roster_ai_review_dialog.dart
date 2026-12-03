@@ -70,6 +70,9 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
   }
 
   Map<String, Color> _getShiftColors(String code) {
+    if (code.contains('+')) {
+      return {'text': const Color(0xFF4338CA), 'bg': const Color(0xFFEEF2FF)};
+    }
     if (code == 'W/R') {
       return {'text': const Color(0xFFB45309), 'bg': const Color(0xFFFEF3C7)};
     } else if (code == 'N/R') {
@@ -123,6 +126,16 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
       }
       if (!options.any((o) => o['code'] == '22-06')) {
         options.add({'code': '22-06', 'label': 'Night Shift (22:00 - 06:00)', 'type': 'SHIFT'});
+      }
+    }
+
+    if (options.any((o) => o['code'] == '00-07' || o['code'] == '19-24') ||
+        _staffRows.any((r) => ((r['schedule'] as Map?)?.values ?? []).any((v) => v.toString().contains('+')))) {
+      if (!options.any((o) => o['code'] == '00-07 + 19-24')) {
+        options.add({'code': '00-07 + 19-24', 'label': 'Split Shift (00:00-07:00 & 19:00-24:00)', 'type': 'SHIFT'});
+      }
+      if (!options.any((o) => o['code'] == '00-07 + N/R')) {
+        options.add({'code': '00-07 + N/R', 'label': 'Night + Rest (00:00-07:00 + N/R)', 'type': 'SHIFT'});
       }
     }
 
@@ -222,6 +235,15 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
 
   String _resolveChipTimeLabel(String code) {
     if (code == 'W/R' || code == 'N/R' || code == '-') return '';
+    if (code.contains('+')) {
+      final parts = code.split('+').map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
+      if (parts.length >= 2) {
+        final t1 = _resolveChipTimeLabel(parts[0]);
+        final t2 = (parts[1] == 'N/R' || parts[1] == 'W/R') ? parts[1] : _resolveChipTimeLabel(parts[1]);
+        if (t1.isNotEmpty && t2.isNotEmpty) return '$t1 & $t2';
+        if (t1.isNotEmpty) return t1;
+      }
+    }
     for (final st in _shiftTimings) {
       if ((st['code'] ?? '').toString() == code) {
         final s = (st['startTime'] ?? '').toString();

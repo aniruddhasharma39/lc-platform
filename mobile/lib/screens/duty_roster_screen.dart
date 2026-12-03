@@ -2263,6 +2263,28 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     if (code == 'W/R') return {'startTime': '00:00', 'endTime': '00:00', 'shiftName': 'Weekly Rest (W/R)'};
     if (code == 'N/R') return {'startTime': '00:00', 'endTime': '00:00', 'shiftName': 'Night Rest (N/R)'};
     if (code == '-') return {'startTime': '00:00', 'endTime': '00:00', 'shiftName': 'Off / Not Assigned'};
+    if (code.contains('+')) {
+      final parts = code.split('+').map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
+      if (parts.length >= 2) {
+        final primary = _resolveShiftTimingFromCode(parts[0], customTimings);
+        if (parts[1] == 'N/R' || parts[1] == 'W/R') {
+          return {
+            'startTime': primary['startTime']!,
+            'endTime': primary['endTime']!,
+            'shiftName': '${primary['shiftName']} + ${parts[1]}',
+          };
+        }
+        final secondary = _resolveShiftTimingFromCode(parts[1], customTimings);
+        return {
+          'startTime': primary['startTime']!,
+          'endTime': primary['endTime']!,
+          'shiftName': 'Split Shift (${parts[0]} & ${parts[1]})',
+          'isSplitShift': 'true',
+          'secondaryStart': secondary['startTime']!,
+          'secondaryEnd': secondary['endTime']!,
+        };
+      }
+    }
 
     final sources = [...?(customTimings), ..._shifts];
     for (final s in sources) {
@@ -2832,6 +2854,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             ? schedule[dateStr]
             : null) ?? schedule[dayName] ?? '-';
         final resolved = _resolveShiftTimingFromCode(code, scannedTimings);
+        final isSplit = resolved['isSplitShift'] == 'true';
 
         scannedAssignments.add({
           'gatemanId': userId,
@@ -2842,9 +2865,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
           'shiftName': resolved['shiftName'],
           'startTime': resolved['startTime'],
           'endTime': resolved['endTime'],
-          'isSplitShift': code.contains(',') || code.contains('&'),
-          'secondaryStart': (code.contains(',') || code.contains('&')) ? '19:00' : null,
-          'secondaryEnd': (code.contains(',') || code.contains('&')) ? '24:00' : null,
+          'isSplitShift': isSplit,
+          'secondaryStart': isSplit ? resolved['secondaryStart'] : null,
+          'secondaryEnd': isSplit ? resolved['secondaryEnd'] : null,
         });
 
         if (dayName.isNotEmpty) {
@@ -2853,6 +2876,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             'shiftName': resolved['shiftName'],
             'startTime': resolved['startTime'],
             'endTime': resolved['endTime'],
+            'isSplitShift': isSplit,
+            'secondaryStart': isSplit ? resolved['secondaryStart'] : null,
+            'secondaryEnd': isSplit ? resolved['secondaryEnd'] : null,
             'date': dateStr,
             'isOverride': periodType != 'YEARLY_CYCLICAL',
           };

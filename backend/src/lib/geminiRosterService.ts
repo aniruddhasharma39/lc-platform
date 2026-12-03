@@ -121,6 +121,9 @@ export interface ReconciledStaffRow {
     startTime: string;
     endTime: string;
     shiftName: string;
+    isSplitShift?: boolean;
+    secondaryStart?: string | null;
+    secondaryEnd?: string | null;
   }>;
 }
 
@@ -243,17 +246,30 @@ function normalizeShiftCode(rawCode: string | undefined, defaultRegime?: string)
   if (c === 'D' || c === 'DAY') return defaultRegime === '12_HOUR_2_SHIFT' ? '08-20' : '07-19';
   if (c === 'G' || c === 'GEN' || c === 'GENERAL') return '09-17';
 
-  // Full time range: e.g. "06:00 - 14:00", "06.30 to 14.30", "6-14", "19:00-24:00"
-  const rangeMatch = c.match(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|TO|–|—)\s*(\d{1,2})(?:[:.](\d{2}))?/i);
-  if (rangeMatch) {
-    const startH = rangeMatch[1].padStart(2, '0');
-    const startM = rangeMatch[2] || '00';
-    const endH = rangeMatch[3].padStart(2, '0');
-    const endM = rangeMatch[4] || '00';
-    if (startM !== '00' || endM !== '00') {
-      return `${startH}:${startM}-${endH}:${endM}`;
-    }
-    return `${startH}-${endH}`;
+  // Extract ALL time ranges in the cell (supports split shifts like "00-07 + 19-24" or "00-07\n19-24")
+  const allMatches = Array.from(
+    c.matchAll(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|TO|–|—)\s*(\d{1,2})(?:[:.](\d{2}))?/gi)
+  );
+  if (allMatches.length >= 2) {
+    const formatted = allMatches.slice(0, 2).map((m) => {
+      const sh = m[1].padStart(2, '0');
+      const sm = m[2] || '00';
+      const eh = m[3].padStart(2, '0');
+      const em = m[4] || '00';
+      return (sm !== '00' || em !== '00') ? `${sh}:${sm}-${eh}:${em}` : `${sh}-${eh}`;
+    });
+    return `${formatted[0]} + ${formatted[1]}`;
+  }
+  if (allMatches.length === 1) {
+    const m = allMatches[0];
+    const startH = m[1].padStart(2, '0');
+    const startM = m[2] || '00';
+    const endH = m[3].padStart(2, '0');
+    const endM = m[4] || '00';
+    const baseCode = (startM !== '00' || endM !== '00') ? `${startH}:${startM}-${endH}:${endM}` : `${startH}-${endH}`;
+    if (/\bN\/?R\b|NIGHT\s*REST/i.test(c)) return `${baseCode} + N/R`;
+    if (/\bW\/?R\b|WEEKLY\s*REST/i.test(c)) return `${baseCode} + W/R`;
+    return baseCode;
   }
 
   return rawCode.trim();
@@ -263,10 +279,39 @@ function resolveTimesFromCode(
   normCode: string,
   shiftTimings: ExtractedShiftTiming[],
   effectiveRegime: RosterShiftRegime
-): { startTime: string; endTime: string; shiftName: string } {
+): {
+  startTime: string;
+  endTime: string;
+  shiftName: string;
+  isSplitShift?: boolean;
+  secondaryStart?: string | null;
+  secondaryEnd?: string | null;
+} {
   if (normCode === 'W/R') return { startTime: '00:00', endTime: '00:00', shiftName: 'Weekly Rest (W/R)' };
   if (normCode === 'N/R') return { startTime: '00:00', endTime: '00:00', shiftName: 'Night Rest (N/R)' };
   if (normCode === '-') return { startTime: '00:00', endTime: '00:00', shiftName: 'Off / Not Assigned' };
+
+  if (normCode.includes('+')) {
+    const parts = normCode.split('+').map(p => p.trim()).filter(Boolean);
+    const primary = resolveTimesFromCode(parts[0], shiftTimings, effectiveRegime);
+    if (parts[1] === 'N/R' || parts[1] === 'W/R') {
+      return {
+        startTime: primary.startTime,
+        endTime: primary.endTime,
+        shiftName: `${primary.shiftName} + ${parts[1]}`,
+        isSplitShift: false,
+      };
+    }
+    const secondary = resolveTimesFromCode(parts[1], shiftTimings, effectiveRegime);
+    return {
+      startTime: primary.startTime,
+      endTime: primary.endTime,
+      shiftName: `Split Shift (${parts[0]} & ${parts[1]})`,
+      isSplitShift: true,
+      secondaryStart: secondary.startTime,
+      secondaryEnd: secondary.endTime,
+    };
+  }
 
   const timing = shiftTimings.find(st => st.code === normCode);
   if (timing) {
@@ -385,6 +430,7 @@ Guidelines:
            * For DAILY: key is the target date (e.g. "2026-11-17") or day name.
            * For YEARLY_CYCLICAL (7-day repeating): MUST populate all 7 keys "Sunday".."Saturday".
            * Values MUST be shift timings ("06-14", "14-22", "22-06", "08-20", "20-08", "07-19", "19-24", "00-07", "M", "E", "N", "D"), "W/R", "N/R", or "-". NEVER use person letters "A", "B", "C" as shift codes.
+           * IMPORTANT FOR SPLIT/TWO-LINE CELLS: If a cell contains TWO timings on two lines (e.g. "00-07" and "19-24"), you MUST return BOTH joined by " + " (e.g. "00-07 + 19-24"). If a cell has a timing AND "N/R" or "W/R" (e.g. "00-07" and "N/R"), return "00-07 + N/R" — NEVER drop either line.
 7. "authorities":
    - "preparedByPwi": signature or name of PWI / JE P-Way if indicated
    - "countersignedByCpwi": signature or name of CPWI / SSE P-Way if indicated
@@ -1133,16 +1179,19 @@ export async function reconcileRosterExtraction(
         normalizedSchedule[d.date] = normCode;
       }
 
-      // Find timing matching code
-      const { startTime, endTime, shiftName } = resolveTimesFromCode(normCode, shiftTimings, effectiveRegime);
+      // Find timing matching code (supports split shifts like "00-07 + 19-24")
+      const resolved = resolveTimesFromCode(normCode, shiftTimings, effectiveRegime);
 
       dateAssignments.push({
         date: d.date,
         dayOfWeek: d.dayOfWeek,
         shiftCode: normCode,
-        startTime,
-        endTime,
-        shiftName
+        startTime: resolved.startTime,
+        endTime: resolved.endTime,
+        shiftName: resolved.shiftName,
+        isSplitShift: resolved.isSplitShift || false,
+        secondaryStart: resolved.secondaryStart || null,
+        secondaryEnd: resolved.secondaryEnd || null
       });
     }
 
