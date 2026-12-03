@@ -497,7 +497,8 @@ router.get('/my-shifts', async (req: any, res, next) => {
           { activeGatemanUserId: userId }
         ],
         isPermanent: false,
-        date: { gte: todayStr }
+        date: { gte: todayStr },
+        NOT: { shiftCode: { in: ['W/R', 'N/R', '-'] } },
       },
       include: {
         gate: {
@@ -530,6 +531,7 @@ router.get('/my-shifts', async (req: any, res, next) => {
           { activeGatemanUserId: userId }
         ],
         isPermanent: true,
+        NOT: { shiftCode: { in: ['W/R', 'N/R', '-'] } },
       },
       include: {
         gate: {
@@ -1502,6 +1504,14 @@ router.post('/publish-weekly', async (req: any, res, next) => {
           },
         });
 
+        const cleanGateLabel = gate.lcNumber.toUpperCase().startsWith('LC-') ? gate.lcNumber : `LC-${gate.lcNumber}`;
+        notifyRosterPublishedPush(
+          bulkRows.map(r => r.gatemanUserId),
+          cleanGateLabel,
+          `${concreteDates[0]} to ${concreteDates[concreteDates.length - 1]}`,
+          req.user.fullName || req.user.role || 'Supervisor'
+        ).catch(() => {});
+
         return res.json({
           success: true,
           mode: 'SPECIFIC_WEEK',
@@ -1659,9 +1669,10 @@ router.post('/publish-weekly', async (req: any, res, next) => {
       },
     });
 
+    const cleanGateLabel = gate.lcNumber.toUpperCase().startsWith('LC-') ? gate.lcNumber : `LC-${gate.lcNumber}`;
     notifyRosterPublishedPush(
       bulkSpecificRows.map(r => r.gatemanUserId),
-      `LC-${gate.lcNumber}`,
+      cleanGateLabel,
       data.weekStartDate,
       req.user.fullName || req.user.role || 'Supervisor'
     ).catch(() => {});

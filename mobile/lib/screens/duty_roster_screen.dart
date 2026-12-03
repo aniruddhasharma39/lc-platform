@@ -25,6 +25,8 @@ class DutyRosterScreen extends StatefulWidget {
 class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   DateTime _selectedDate = DateTime.now();
+  List<Map<String, dynamic>>? _pendingScannedAssignments;
+  List<String>? _pendingScannedTargetDates;
 
   int? _stationId;
   Map<String, dynamic>? _stationData;
@@ -1728,6 +1730,20 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       return;
     }
 
+    if (_pendingScannedAssignments != null && _pendingScannedAssignments!.isNotEmpty) {
+      final pendingAssigns = _pendingScannedAssignments!;
+      final pendingDates = _pendingScannedTargetDates;
+      _pendingScannedAssignments = null;
+      _pendingScannedTargetDates = null;
+      await _executePublishWeekly(
+        mode: 'SPECIFIC_WEEK',
+        overrideAssignments: pendingAssigns,
+        overrideTargetDates: pendingDates,
+        overrideWeekStartDate: _formatDate(_weeklyStartDate),
+      );
+      return;
+    }
+
     if (_selectedPeriod == _RosterPeriod.weekly) {
       _openPublishScopeDialog();
       return;
@@ -2760,7 +2776,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
 
     final periodType = (reconciledData['periodType'] ?? 'WEEKLY').toString();
     final weekStartStr = (reconciledData['weekStartDate'] ?? '').toString();
-    if (weekStartStr.isNotEmpty && weekStartStr != 'PERMANENT') {
+    final days = (reconciledData['days'] as List?) ?? [];
+    if (weekStartStr.isNotEmpty && weekStartStr != 'PERMANENT' && days.length <= 10) {
       try {
         _weeklyStartDate = DateTime.parse(weekStartStr);
       } catch (_) {}
@@ -2772,7 +2789,6 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     }
 
     final staffRows = (reconciledData['staffRows'] as List?) ?? [];
-    final days = (reconciledData['days'] as List?) ?? [];
 
     // Build full assignments list across every scanned day (Daily / Weekly / Monthly / Cyclical)
     final scannedAssignments = <Map<String, dynamic>>[];
@@ -2868,6 +2884,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     setState(() {});
 
     if (publishNow) {
+      _pendingScannedAssignments = null;
+      _pendingScannedTargetDates = null;
       final targetGid = matchedGateId ?? _selectedWeeklyGateId;
       if (scannedTimings.isNotEmpty && targetGid != null) {
         final formattedTimings = scannedTimings.asMap().entries.map((e) {
@@ -2888,13 +2906,24 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         overrideAssignments: scannedAssignments,
         overrideTargetDates: hasConcreteDates ? scannedTargetDates : null,
         overrideGateId: targetGid,
-        overrideWeekStartDate: weekStartStr.isNotEmpty ? weekStartStr : _formatDate(_weeklyStartDate),
+        overrideWeekStartDate: (scannedTargetDates.length <= 10 && weekStartStr.isNotEmpty)
+            ? weekStartStr
+            : _formatDate(_weeklyStartDate),
       );
     } else {
+      if (scannedTargetDates.length > 7) {
+        _pendingScannedAssignments = scannedAssignments;
+        _pendingScannedTargetDates = scannedTargetDates;
+      } else {
+        _pendingScannedAssignments = null;
+        _pendingScannedTargetDates = null;
+      }
       setState(() => _hasUnsavedChanges = true);
       AppFeedback.showSuccess(
         context,
-        'Physical roster chart applied to weekly matrix. Tap "Publish Roster" to finalize.',
+        scannedTargetDates.length > 7
+            ? 'Full scanned roster (${scannedTargetDates.length} days) staged. Tap "Publish Roster" to save all dates.'
+            : 'Physical roster chart applied to weekly matrix. Tap "Publish Roster" to finalize.',
       );
     }
   }
