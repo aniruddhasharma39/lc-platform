@@ -2416,7 +2416,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 title: Text(
                   _cleanedRole.contains('gateman')
                       ? 'My Duty Shifts'
-                      : (_isFieldSupervisor ? 'Gate Duty Roster' : 'Division Duty Roster'),
+                      : 'Gate Roster',
                   style: TextStyle(
                     fontWeight: _currentView == 'duty-roster' ? FontWeight.bold : FontWeight.w500,
                     color: _currentView == 'duty-roster' ? Colors.white : const Color(0xFF1E293B),
@@ -2516,7 +2516,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   tileColor: Colors.transparent,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   title: const Text(
-                    'Gate Staffing Monitor',
+                    'Staff Attendance',
                     style: TextStyle(
                       fontWeight: FontWeight.w500,
                       color: Color(0xFF1E293B),
@@ -2847,7 +2847,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           Text(
                             _cleanedRole.contains('gateman')
                                 ? 'My Duty Shifts'
-                                : (_isFieldSupervisor ? 'Gate Duty Roster & Shifts' : 'Division Duty Roster & Shifts'),
+                                : 'Gate Roster',
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF0F172A)),
                           ),
                           const SizedBox(height: 2),
@@ -2855,8 +2855,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             _cleanedRole.contains('gateman')
                                 ? 'View your assigned LC Gate shifts & duty timings'
                                 : (_isFieldSupervisor
-                                    ? 'Allocate daily gate duty roster & notify Gatemen'
-                                    : 'Division LC Gate duty roster & shift oversight'),
+                                    ? 'Manage daily, weekly, monthly & yearly gate shifts'
+                                    : 'View daily, weekly, monthly & yearly gate shifts'),
                             style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
                           ),
                         ],
@@ -2963,12 +2963,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Station Gate Staffing Monitor',
+                              'Staff Attendance',
                               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF0F172A)),
                             ),
                             SizedBox(height: 2),
                             Text(
-                              'Live gate attendance matrix & 1-tap manual approvals',
+                              'Check gate attendance & approve requests',
                               style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
                             ),
                           ],

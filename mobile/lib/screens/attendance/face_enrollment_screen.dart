@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import '../../config.dart';
-import '../../widgets/face_scanner_overlay.dart';
 import 'live_face_camera_screen.dart';
 
 class FaceEnrollmentScreen extends StatefulWidget {
@@ -34,7 +33,6 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
 
   XFile? _capturedImage;
   bool _screenFlashEnabled = false;
-  String _guidanceMessage = 'Align your face inside the oval frame';
 
   @override
   void initState() {
@@ -85,7 +83,6 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
       if (photo != null && mounted) {
         setState(() {
           _capturedImage = photo;
-          _guidanceMessage = 'Photo captured! Review below and register.';
         });
       }
     } catch (e) {
@@ -147,47 +144,24 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
           children: [
             Icon(Icons.check_circle, color: Color(0xFF2E7D32), size: 28),
             SizedBox(width: 10),
-            Text('Enrolled Successfully', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Text('Face Saved', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Your facial profile has been securely indexed and verified for official shift attendance.',
-              style: TextStyle(fontSize: 14, color: Colors.black87),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFFE8F5E9),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFF81C784)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Biometric Confidence: $confidence%', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1B5E20))),
-                  const SizedBox(height: 4),
-                  const Text('Status: Profile Locked (Tamper-Proof)', style: TextStyle(fontSize: 12, color: Color(0xFF2E7D32))),
-                ],
-              ),
-            ),
-          ],
+        content: const Text(
+          'Your face is registered for attendance.',
+          style: TextStyle(fontSize: 14, color: Colors.black87),
         ),
         actions: [
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF1976D2),
+              backgroundColor: const Color(0xFF0D47A1),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
             onPressed: () {
               Navigator.pop(ctx);
-              if (mounted) Navigator.pop(context, true); // Return success to caller
+              if (mounted) Navigator.pop(context, true);
             },
-            child: const Text('Proceed to Duty Console', style: TextStyle(color: Colors.white)),
+            child: const Text('Done', style: TextStyle(color: Colors.white)),
           ),
         ],
       ),
@@ -237,12 +211,12 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Request Biometric Re-Enrollment',
+              'Request Face Update',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF0D47A1)),
             ),
             const SizedBox(height: 8),
             const Text(
-              'Your face profile is currently locked. To update your photo (due to facial surgery, injury, or appearance change), submit a reason for Restkeeper / Admin approval.',
+              'Enter a short reason to request a face photo update from your PWI / CPWI.',
               style: TextStyle(fontSize: 13, color: Colors.black87),
             ),
             const SizedBox(height: 16),
@@ -250,7 +224,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
               controller: reasonController,
               maxLines: 3,
               decoration: const InputDecoration(
-                hintText: 'Enter reason (e.g. Facial surgery, new prescription glasses, camera quality issue)',
+                hintText: 'Enter reason...',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -259,7 +233,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
               width: double.infinity,
               child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1976D2),
+                  backgroundColor: const Color(0xFF0D47A1),
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
@@ -267,14 +241,14 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
                   final reason = reasonController.text.trim();
                   if (reason.length < 5) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Please enter a detailed reason')),
+                      const SnackBar(content: Text('Please enter a short reason')),
                     );
                     return;
                   }
                   Navigator.pop(ctx);
                   await _submitReenrollmentRequest(reason);
                 },
-                child: const Text('Submit Request for Review', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                child: const Text('Send Request', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               ),
             ),
           ],
@@ -337,14 +311,14 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
 
     // Active Enrollment Flow
     return Scaffold(
-      backgroundColor: _screenFlashEnabled ? Colors.white : const Color(0xFF121212),
+      backgroundColor: _screenFlashEnabled ? Colors.white : const Color(0xFFF8FAFC),
       appBar: AppBar(
-        title: const Text('Facial Biometric Enrollment', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        title: const Text('Face Registration', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         backgroundColor: const Color(0xFF0D47A1),
         foregroundColor: Colors.white,
         actions: [
           IconButton(
-            tooltip: 'Night Screen Flash',
+            tooltip: 'Screen Light',
             icon: Icon(
               _screenFlashEnabled ? Icons.flashlight_on : Icons.flashlight_off,
               color: _screenFlashEnabled ? Colors.amber : Colors.white70,
@@ -355,194 +329,178 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
           ),
         ],
       ),
-      body: Stack(
+      body: Column(
         children: [
-          Column(
-            children: [
-              // Top Staff Info Strip
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                color: const Color(0xFF1E293B),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      backgroundColor: const Color(0xFF0288D1),
-                      radius: 18,
-                      child: Text(
-                        (widget.user['fullName'] ?? 'U')[0].toUpperCase(),
-                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.user['fullName'] ?? 'Railway Staff',
-                            style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            '${widget.user['designation'] ?? 'Gateman'} • Emp ID: ${widget.user['employeeId'] ?? 'N/A'}',
-                            style: const TextStyle(color: Colors.white70, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.shade900,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Text('Action Required', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
-                    ),
-                  ],
+          // Clean Light Staff Strip
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            color: Colors.white,
+            child: Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: const Color(0xFF0D47A1),
+                  radius: 18,
+                  child: Text(
+                    (widget.user['fullName'] ?? 'U')[0].toUpperCase(),
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  ),
                 ),
-              ),
-
-              // Camera Frame / Preview Area
-              Expanded(
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    // Captured image preview or placeholder
-                    if (_capturedImage != null)
-                      Positioned.fill(
-                        child: Image.file(
-                          File(_capturedImage!.path),
-                          fit: BoxFit.cover,
-                        ),
-                      )
-                    else
-                      Container(
-                        color: _screenFlashEnabled ? Colors.white : Colors.black87,
-                        child: Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.face_retouching_natural, size: 70, color: Colors.cyan.shade300),
-                              const SizedBox(height: 16),
-                              const Text(
-                                'Tap Camera Button Below\nto Capture Biometric Selfie',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                    // Railway Guided Oval Overlay
-                    FaceScannerOverlay(
-                      statusText: _guidanceMessage,
-                      isFaceDetected: _capturedImage != null,
-                    ),
-
-                    if (_isLoading)
-                      Container(
-                        color: Colors.black54,
-                        child: const Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              CircularProgressIndicator(color: Colors.cyan),
-                              SizedBox(height: 16),
-                              Text(
-                                'Analyzing facial features & biometrics...',
-                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-
-              // Bottom Control Bar
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: const BoxDecoration(
-                  color: Color(0xFF1E293B),
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-                ),
-                child: SafeArea(
+                const SizedBox(width: 12),
+                Expanded(
                   child: Column(
-                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Instructions Checklist
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          _buildInstructionPill(Icons.wb_sunny_outlined, 'Good Light'),
-                          _buildInstructionPill(Icons.remove_red_eye_outlined, 'Eyes Open'),
-                          _buildInstructionPill(Icons.no_accounts_outlined, 'No Sunglasses'),
-                        ],
+                      Text(
+                        widget.user['fullName'] ?? 'Railway Staff',
+                        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 14, fontWeight: FontWeight.bold),
                       ),
-                      const SizedBox(height: 16),
-
-                      if (_capturedImage == null)
-                        SizedBox(
-                          width: double.infinity,
-                          height: 48,
-                          child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF00E5FF),
-                              foregroundColor: Colors.black87,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                            icon: const Icon(Icons.camera_alt, color: Colors.black87),
-                            label: const Text(
-                              'Capture Front-Facing Photo',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                            ),
-                            onPressed: _isLoading ? null : _captureSelfie,
-                          ),
-                        )
-                      else
-                        Row(
-                          children: [
-                            Expanded(
-                              flex: 1,
-                              child: OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: Colors.white,
-                                  side: const BorderSide(color: Colors.white38),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
-                                ),
-                                icon: const Icon(Icons.refresh, size: 18),
-                                label: const Text('Retake'),
-                                onPressed: _isLoading ? null : _captureSelfie,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              flex: 2,
-                              child: ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF00E676),
-                                  foregroundColor: Colors.black,
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
-                                ),
-                                icon: const Icon(Icons.cloud_upload, color: Colors.black),
-                                label: const Text(
-                                  'Confirm & Register',
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                                ),
-                                onPressed: _isLoading ? null : _submitEnrollment,
-                              ),
-                            ),
-                          ],
-                        ),
+                      Text(
+                        '${widget.user['designation'] ?? 'Gateman'}',
+                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                      ),
                     ],
                   ),
                 ),
+              ],
+            ),
+          ),
+
+          // Center Photo Preview Area
+          Expanded(
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        width: 220,
+                        height: 220,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.white,
+                          border: Border.all(
+                            color: _capturedImage != null ? const Color(0xFF16A34A) : const Color(0xFFCBD5E1),
+                            width: 3,
+                          ),
+                          boxShadow: [
+                            BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 12, offset: const Offset(0, 4)),
+                          ],
+                        ),
+                        child: ClipOval(
+                          child: _capturedImage != null
+                              ? Image.file(File(_capturedImage!.path), fit: BoxFit.cover)
+                              : const Icon(Icons.face_rounded, size: 88, color: Color(0xFF94A3B8)),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 32),
+                        child: Text(
+                          _capturedImage != null
+                              ? 'Check your photo and tap Save Photo'
+                              : 'Take a clear front-facing photo in good light',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Color(0xFF475569), fontSize: 14, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_isLoading)
+                  Container(
+                    color: Colors.black45,
+                    child: const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(color: Colors.white),
+                          SizedBox(height: 14),
+                          Text('Saving photo...', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          // Bottom Control Bar
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              boxShadow: [
+                BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 10, offset: const Offset(0, -3)),
+              ],
+            ),
+            child: SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _buildInstructionPill(Icons.wb_sunny_outlined, 'Good Light'),
+                      _buildInstructionPill(Icons.remove_red_eye_outlined, 'Eyes Open'),
+                      _buildInstructionPill(Icons.no_accounts_outlined, 'No Glasses'),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  if (_capturedImage == null)
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF0D47A1),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.camera_alt_outlined),
+                        label: const Text('Take Photo', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                        onPressed: _isLoading ? null : _captureSelfie,
+                      ),
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 1,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF0F172A),
+                              side: const BorderSide(color: Color(0xFFCBD5E1)),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                            icon: const Icon(Icons.refresh, size: 18),
+                            label: const Text('Retake'),
+                            onPressed: _isLoading ? null : _captureSelfie,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF16A34A),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                            icon: const Icon(Icons.check),
+                            label: const Text('Save Photo', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                            onPressed: _isLoading ? null : _submitEnrollment,
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
               ),
-            ],
+            ),
           ),
         ],
       ),
@@ -552,9 +510,9 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
   Widget _buildInstructionPill(IconData icon, String text) {
     return Row(
       children: [
-        Icon(icon, size: 14, color: Colors.white60),
+        Icon(icon, size: 14, color: const Color(0xFF64748B)),
         const SizedBox(width: 4),
-        Text(text, style: const TextStyle(color: Colors.white60, fontSize: 11)),
+        Text(text, style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5)),
       ],
     );
   }
@@ -562,7 +520,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
   Widget _buildEnrolledProfileView() {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Biometric Profile', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('Face Registration', style: TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: const Color(0xFF0D47A1),
         foregroundColor: Colors.white,
       ),
@@ -610,7 +568,7 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
                     const SizedBox(height: 10),
                   ],
                   const Text(
-                    'Facial Biometrics Registered',
+                    'Face Registered',
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF1B5E20)),
                   ),
                   const SizedBox(height: 4),

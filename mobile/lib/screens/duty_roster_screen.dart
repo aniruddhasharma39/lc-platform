@@ -11,6 +11,8 @@ import '../main.dart';
 import '../utils/app_feedback.dart';
 import '../widgets/roster_ai_review_dialog.dart';
 
+enum _RosterPeriod { daily, weekly, monthly, yearly }
+
 class DutyRosterScreen extends StatefulWidget {
   final Map<String, dynamic> user;
   final VoidCallback? onBack;
@@ -36,12 +38,15 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   List<dynamic> _myShifts = [];
   List<dynamic> _swapRequestsIncoming = [];
 
-  // Weekly Gate Roster State (LC-91 Official Chart Format)
+  // Unified Gate Roster State
+  _RosterPeriod _selectedPeriod = _RosterPeriod.weekly;
+  bool _dailyAllGates = false;
   int? _selectedWeeklyGateId;
   DateTime _weeklyStartDate = DateTime.now();
   Map<String, dynamic>? _weeklyRosterData;
   bool _isLoadingWeekly = false;
   bool _isPublishingWeekly = false;
+  bool _hasUnsavedChanges = false;
   final Map<String, String> _weeklyDraft = {};
   final ImagePicker _imagePicker = ImagePicker();
 
@@ -1015,123 +1020,122 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                left: 18,
-                right: 18,
-                top: 20,
-                bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.only(
+                    left: 18,
+                    right: 18,
+                    top: 16,
+                    bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Row(
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Icon(Icons.tune_rounded, color: AppColors.primary, size: 22),
-                          SizedBox(width: 8),
-                          Text('Shift Schedule Configurator', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                          const Row(
+                            children: [
+                              Icon(Icons.tune_rounded, color: AppColors.primary, size: 22),
+                              SizedBox(width: 8),
+                              Text('Shift Timings', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () => Navigator.pop(ctx),
+                          ),
                         ],
                       ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
-                  Text(
-                    'Configure dynamic shift count and start/end timings for ${_stationData?['name'] ?? 'Station'}.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                  ),
-                  const SizedBox(height: 12),
+                      const SizedBox(height: 8),
 
-                  // Configuration Target Scope
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFFE2E8F0)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Configuration Target:',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
+                      // Apply To Scope
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
                         ),
-                        const SizedBox(height: 6),
-                        Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: InkWell(
-                                onTap: () => setModalState(() => applyToGateOnly = false),
-                                borderRadius: BorderRadius.circular(8),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                                  decoration: BoxDecoration(
-                                    color: !applyToGateOnly ? AppColors.primary : Colors.white,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: !applyToGateOnly ? AppColors.primary : Colors.grey.shade300,
-                                    ),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    'Station Fleet (${_stationData?['name'] ?? 'Station'})',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.bold,
-                                      color: !applyToGateOnly ? Colors.white : const Color(0xFF475569),
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
+                            const Text(
+                              'Apply to:',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: InkWell(
-                                onTap: _selectedWeeklyGateId != null
-                                    ? () => setModalState(() => applyToGateOnly = true)
-                                    : null,
-                                borderRadius: BorderRadius.circular(8),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                                  decoration: BoxDecoration(
-                                    color: applyToGateOnly ? AppColors.primary : Colors.white,
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: InkWell(
+                                    onTap: () => setModalState(() => applyToGateOnly = false),
                                     borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: applyToGateOnly ? AppColors.primary : Colors.grey.shade300,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+                                      decoration: BoxDecoration(
+                                        color: !applyToGateOnly ? AppColors.primary : Colors.white,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: !applyToGateOnly ? AppColors.primary : Colors.grey.shade300,
+                                        ),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        'All Gates (${_stationData?['name'] ?? 'Station'})',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: !applyToGateOnly ? Colors.white : const Color(0xFF475569),
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    _weeklyGateNumber.isNotEmpty ? 'This Gate ($_weeklyGateNumber)' : 'Selected Gate Only',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.bold,
-                                      color: applyToGateOnly ? Colors.white : const Color(0xFF475569),
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                              ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: InkWell(
+                                    onTap: _selectedWeeklyGateId != null
+                                        ? () => setModalState(() => applyToGateOnly = true)
+                                        : null,
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+                                      decoration: BoxDecoration(
+                                        color: applyToGateOnly ? AppColors.primary : Colors.white,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: applyToGateOnly ? AppColors.primary : Colors.grey.shade300,
+                                        ),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        _weeklyGateNumber.isNotEmpty ? 'This Gate ($_weeklyGateNumber)' : 'This Gate',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: applyToGateOnly ? Colors.white : const Color(0xFF475569),
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
+                      ),
+                      const SizedBox(height: 12),
 
-                  // Quick Presets
-                  const Text('Standard Presets:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155))),
+                      // Quick Presets
+                      const Text('Presets:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155))),
                   const SizedBox(height: 6),
                   Row(
                     children: [
@@ -1182,12 +1186,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                         child: OutlinedButton(
                           style: OutlinedButton.styleFrom(
                             padding: const EdgeInsets.symmetric(vertical: 8),
-                            side: BorderSide(color: templateName.contains('LC-91') ? AppColors.primary : Colors.grey.shade300),
-                            backgroundColor: templateName.contains('LC-91') ? AppColors.primary.withValues(alpha: 0.08) : Colors.white,
+                            side: BorderSide(color: (templateName.contains('LC-91') || templateName.contains('Split')) ? AppColors.primary : Colors.grey.shade300),
+                            backgroundColor: (templateName.contains('LC-91') || templateName.contains('Split')) ? AppColors.primary.withValues(alpha: 0.08) : Colors.white,
                           ),
                           onPressed: () {
                             setModalState(() {
-                              templateName = 'LC-91 Standard 3-Shift';
+                              templateName = 'Split 3-Shift';
                               localShifts.clear();
                               localShifts.addAll([
                                 {'id': 'shift_1', 'name': 'Day Shift', 'startTime': '07:00', 'endTime': '19:00'},
@@ -1196,7 +1200,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                               ]);
                             });
                           },
-                          child: const Text('LC-91 (3-Shift)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                          child: const Text('3 Shifts (Split)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                         ),
                       ),
                     ],
@@ -1204,7 +1208,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                   const SizedBox(height: 14),
 
                   // Active Shifts List
-                  const Text('Active Shift Intervals:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155))),
+                  const Text('Shifts:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155))),
                   const SizedBox(height: 6),
                   ...localShifts.asMap().entries.map((entry) {
                     final idx = entry.key;
@@ -1230,6 +1234,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                           Expanded(
                             flex: 3,
                             child: TextFormField(
+                              key: ValueKey('${templateName}_${idx}_${s['id']}'),
                               initialValue: s['name'],
                               decoration: const InputDecoration(isDense: true, border: InputBorder.none, hintText: 'Shift Name'),
                               style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
@@ -1284,18 +1289,26 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                       ),
                     );
                   }),
-                  TextButton.icon(
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('Add Another Shift Slot', style: TextStyle(fontSize: 12)),
-                    onPressed: () {
-                      setModalState(() {
-                        final num = localShifts.length + 1;
-                        localShifts.add({'id': 'shift_$num', 'name': 'Shift $num', 'startTime': '00:00', 'endTime': '08:00'});
-                        templateName = 'Custom Shift Schedule';
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 16),
+                  if (localShifts.length < 6)
+                    TextButton.icon(
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('Add Shift', style: TextStyle(fontSize: 12)),
+                      onPressed: () {
+                        setModalState(() {
+                          final num = localShifts.length + 1;
+                          final prevEnd = localShifts.isNotEmpty ? (localShifts.last['endTime'] ?? '00:00') : '00:00';
+                          final normalizedStart = prevEnd == '24:00' ? '00:00' : prevEnd;
+                          final parts = normalizedStart.split(':');
+                          final startH = int.tryParse(parts[0]) ?? 0;
+                          final startM = parts.length > 1 ? parts[1] : '00';
+                          final endH = (startH + 8) % 24;
+                          final endStr = '${endH.toString().padLeft(2, '0')}:$startM';
+                          localShifts.add({'id': 'shift_$num', 'name': 'Shift $num', 'startTime': normalizedStart, 'endTime': endStr});
+                          templateName = 'Custom Shift Schedule';
+                        });
+                      },
+                    ),
+                  const SizedBox(height: 12),
 
                   // Save Button
                   SizedBox(
@@ -1307,6 +1320,27 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                       onPressed: () async {
+                        final seenSlots = <String>{};
+                        for (int i = 0; i < localShifts.length; i++) {
+                          final s = localShifts[i];
+                          final sName = (s['name'] ?? '').trim();
+                          final start = (s['startTime'] ?? '').trim();
+                          final end = (s['endTime'] ?? '').trim();
+                          if (sName.isEmpty) {
+                            AppFeedback.showError(context, 'Shift ${i + 1} needs a name.');
+                            return;
+                          }
+                          if (start == end) {
+                            AppFeedback.showError(context, '$sName start and end time cannot be the same.');
+                            return;
+                          }
+                          final slot = '$start-$end';
+                          if (seenSlots.contains(slot)) {
+                            AppFeedback.showError(context, 'Duplicate shift timing ($slot).');
+                            return;
+                          }
+                          seenSlots.add(slot);
+                        }
                         Navigator.pop(ctx);
                         await _saveShiftConfig(
                           templateName,
@@ -1314,10 +1348,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                           targetGateId: applyToGateOnly ? _selectedWeeklyGateId : null,
                         );
                       },
-                      child: const Text('Save & Apply Shift Schedule', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                      child: const Text('Save', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                     ),
                   ),
                 ],
+              ),
+                ),
               ),
             );
           },
@@ -1463,7 +1499,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     try {
       final token = await _getToken();
       final weekStartStr = _formatDate(start);
-      final uri = Uri.parse('$baseUrl/roster/weekly?gateId=$gid&weekStartDate=$weekStartStr');
+      final modeParam = _selectedPeriod == _RosterPeriod.yearly ? '&mode=PERMANENT' : '';
+      final uri = Uri.parse('$baseUrl/roster/weekly?gateId=$gid&weekStartDate=$weekStartStr$modeParam');
       final res = await http.get(uri, headers: {'Authorization': 'Bearer $token'});
 
       if (res.statusCode == 200) {
@@ -1476,6 +1513,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
               _shiftConfigName = data['shiftConfig']['name'] ?? 'Shift Schedule';
             }
             _weeklyDraft.clear();
+            _hasUnsavedChanges = false;
             final matrix = (data['matrix'] as List?) ?? [];
             for (final staff in matrix) {
               final uid = staff['userId'].toString();
@@ -1496,15 +1534,19 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     }
   }
 
-  void _nextWeek() {
+  Future<void> _nextWeek() async {
+    if (!await _confirmDiscardUnsavedChanges()) return;
     _loadWeeklyRosterData(weekStart: _weeklyStartDate.add(const Duration(days: 7)));
   }
 
-  void _previousWeek() {
+  Future<void> _previousWeek() async {
+    if (!await _confirmDiscardUnsavedChanges()) return;
     _loadWeeklyRosterData(weekStart: _weeklyStartDate.subtract(const Duration(days: 7)));
   }
 
   Future<void> _pickWeekStartDate() async {
+    if (!await _confirmDiscardUnsavedChanges()) return;
+    if (!mounted) return;
     final picked = await showDatePicker(
       context: context,
       initialDate: _weeklyStartDate,
@@ -1517,10 +1559,360 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     }
   }
 
+  String _formatMonthYear(DateTime dt) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${months[dt.month - 1]} ${dt.year}';
+  }
+
+  Future<void> _previousMonth() async {
+    if (!await _confirmDiscardUnsavedChanges()) return;
+    final prevMonth = DateTime(_weeklyStartDate.year, _weeklyStartDate.month - 1, 1);
+    final offset = prevMonth.weekday % 7;
+    _loadWeeklyRosterData(weekStart: prevMonth.subtract(Duration(days: offset)));
+  }
+
+  Future<void> _nextMonth() async {
+    if (!await _confirmDiscardUnsavedChanges()) return;
+    final nextMonth = DateTime(_weeklyStartDate.year, _weeklyStartDate.month + 1, 1);
+    final offset = nextMonth.weekday % 7;
+    _loadWeeklyRosterData(weekStart: nextMonth.subtract(Duration(days: offset)));
+  }
+
+  Future<bool> _confirmDiscardUnsavedChanges() async {
+    if (!_hasUnsavedChanges) return true;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Unsaved Changes'),
+        content: const Text('You have unsaved roster edits. Discard them?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC2626), foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true) {
+      setState(() => _hasUnsavedChanges = false);
+      return true;
+    }
+    return false;
+  }
+
+  List<String> _collectRosterWarnings() {
+    final warnings = <String>[];
+    if (_weeklyRosterData == null) return warnings;
+
+    final allDays = (_weeklyRosterData!['days'] as List?) ?? [];
+    final selectedDateStr = _formatDate(_selectedDate);
+    final daysToCheck = _selectedPeriod == _RosterPeriod.daily
+        ? allDays.where((d) => d['date']?.toString() == selectedDateStr).toList()
+        : allDays;
+    final matrix = (_weeklyRosterData!['matrix'] as List?) ?? [];
+    if (matrix.isEmpty || daysToCheck.isEmpty) return warnings;
+
+    final expectedCodes = <String>[];
+    for (final s in _shifts) {
+      if (s is! Map) continue;
+      final start = (s['startTime'] ?? '').toString();
+      final end = (s['endTime'] ?? '').toString();
+      if (start.isEmpty || end.isEmpty) continue;
+      final sh = start.split(':')[0].padLeft(2, '0');
+      final eh = (end == '24:00' ? '24' : end.split(':')[0]).padLeft(2, '0');
+      expectedCodes.add('$sh-$eh');
+    }
+
+    int totalAssigned = 0;
+    final emptyDays = <String>[];
+
+    for (final d in daysToCheck) {
+      final dayName = d['dayOfWeek']?.toString() ?? '';
+      final shortDay = dayName.length >= 3 ? dayName.substring(0, 3) : dayName;
+      final counts = <String, int>{};
+
+      for (final staff in matrix) {
+        final uid = staff['userId']?.toString() ?? '';
+        final code = _weeklyDraft['${uid}_$dayName'] ?? '-';
+        if (code == '-' || code == 'W/R' || code == 'N/R') continue;
+        counts[code] = (counts[code] ?? 0) + 1;
+        totalAssigned++;
+      }
+
+      if (counts.isEmpty) {
+        emptyDays.add(shortDay);
+        continue;
+      }
+
+      final dups = counts.entries.where((e) => e.value > 1).map((e) => e.key).toList();
+      final missing = expectedCodes.where((exp) => (counts[exp] ?? 0) == 0).toList();
+
+      if (dups.isNotEmpty || missing.isNotEmpty) {
+        final parts = <String>[];
+        if (dups.isNotEmpty) parts.add('Duplicate: ${dups.join(', ')}');
+        if (missing.isNotEmpty) parts.add('Missing: ${missing.join(', ')}');
+        warnings.add('$shortDay — ${parts.join(' | ')}');
+      }
+    }
+
+    if (totalAssigned == 0) {
+      return ['No shifts assigned yet. Please assign shifts before publishing.'];
+    }
+
+    if (emptyDays.isNotEmpty) {
+      warnings.add('No shifts assigned: ${emptyDays.join(', ')}');
+    }
+    return warnings;
+  }
+
+  Future<void> _selectPeriod(_RosterPeriod period) async {
+    if (_selectedPeriod == period) return;
+    if (!await _confirmDiscardUnsavedChanges()) return;
+    setState(() {
+      _selectedPeriod = period;
+      if (period != _RosterPeriod.daily) {
+        _dailyAllGates = false;
+      }
+    });
+    if (period == _RosterPeriod.daily && _dailyAllGates) {
+      _loadRosterData();
+    } else if (period == _RosterPeriod.daily) {
+      final sundayOffset = _selectedDate.weekday % 7;
+      _loadWeeklyRosterData(weekStart: _selectedDate.subtract(Duration(days: sundayOffset)));
+    } else {
+      _loadWeeklyRosterData();
+    }
+  }
+
+  Future<void> _publishActiveRoster() async {
+    if (_selectedPeriod == _RosterPeriod.daily && _dailyAllGates) {
+      await _publishRoster();
+      return;
+    }
+    if (_selectedWeeklyGateId == null || _weeklyRosterData == null) return;
+
+    final warnings = _collectRosterWarnings();
+    if (warnings.isNotEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.error_outline_rounded, color: Color(0xFFDC2626)),
+              SizedBox(width: 8),
+              Text('Cannot Publish Roster', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ...warnings.map((w) => Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text('• $w', style: const TextStyle(fontSize: 12.5)),
+                  )),
+              const SizedBox(height: 6),
+              const Text(
+                'Please assign every shift without duplicates before publishing.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              ),
+            ],
+          ),
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Fix Shifts'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    if (_selectedPeriod == _RosterPeriod.weekly) {
+      _openPublishScopeDialog();
+      return;
+    }
+
+    if (_selectedPeriod == _RosterPeriod.yearly) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Publish Yearly Master Cycle'),
+          content: const Text('This will apply as the repeating Master Cycle for the full year and notify assigned Gatemen.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Publish')),
+          ],
+        ),
+      );
+      if (confirm == true) {
+        await _executePublishWeekly(mode: 'PERMANENT');
+      }
+      return;
+    }
+
+    if (_selectedPeriod == _RosterPeriod.daily) {
+      final dateStr = _formatDate(_selectedDate);
+      const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+      final dayOfWeek = dayNames[_selectedDate.weekday % 7];
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Publish Daily Roster'),
+          content: Text('Publish shifts for ${_formatDisplayDate(_selectedDate)} only?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Publish')),
+          ],
+        ),
+      );
+      if (confirm != true) return;
+
+      final matrix = (_weeklyRosterData!['matrix'] as List?) ?? [];
+      final assignments = <Map<String, dynamic>>[];
+      for (final staff in matrix) {
+        final uid = staff['userId'];
+        final code = _weeklyDraft['${uid}_$dayOfWeek'] ?? '-';
+        String startTime = '00:00';
+        String endTime = '00:00';
+        bool isSplit = false;
+        String? secStart;
+        String? secEnd;
+        String? shiftName;
+        if (code == 'W/R' || code == 'N/R' || code == '-') {
+          startTime = '00:00';
+          endTime = '00:00';
+        } else if (code.contains(',') || code.contains('&')) {
+          isSplit = true;
+          startTime = '00:00';
+          endTime = '07:00';
+          secStart = '19:00';
+          secEnd = '24:00';
+        } else {
+          final resolved = _resolveShiftTimingFromCode(code);
+          startTime = resolved['startTime']!;
+          endTime = resolved['endTime']!;
+          shiftName = resolved['shiftName'];
+        }
+        assignments.add({
+          'gatemanId': uid,
+          'gatemanUserId': uid,
+          'date': dateStr,
+          'dayOfWeek': dayOfWeek,
+          'shiftCode': code,
+          'startTime': startTime,
+          'endTime': endTime,
+          'isSplitShift': isSplit,
+          'secondaryStartTime': secStart,
+          'secondaryEndTime': secEnd,
+          'shiftName': shiftName,
+        });
+      }
+      await _executePublishWeekly(
+        mode: 'SPECIFIC_WEEK',
+        overrideAssignments: assignments,
+        overrideTargetDates: [dateStr],
+        overrideWeekStartDate: dateStr,
+      );
+      return;
+    }
+
+    // Monthly: expand weekly pattern across all days of the selected month
+    final monthLabel = _formatMonthYear(_weeklyStartDate);
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Publish Monthly Roster'),
+        content: Text('Apply this weekly shift pattern to all dates in $monthLabel and notify Gatemen?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Publish')),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final year = _weeklyStartDate.year;
+    final month = _weeklyStartDate.month;
+    final daysInMonth = DateTime(year, month + 1, 0).day;
+    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    final matrix = (_weeklyRosterData!['matrix'] as List?) ?? [];
+    final targetDates = <String>[];
+    final assignments = <Map<String, dynamic>>[];
+
+    for (int d = 1; d <= daysInMonth; d++) {
+      final dt = DateTime(year, month, d);
+      final dateStr = _formatDate(dt);
+      final dayOfWeek = dayNames[dt.weekday % 7];
+      targetDates.add(dateStr);
+      for (final staff in matrix) {
+        final uid = staff['userId'];
+        final code = _weeklyDraft['${uid}_$dayOfWeek'] ?? '-';
+        String startTime = '00:00';
+        String endTime = '00:00';
+        bool isSplit = false;
+        String? secStart;
+        String? secEnd;
+        String? shiftName;
+        if (code == 'W/R' || code == 'N/R' || code == '-') {
+          startTime = '00:00';
+          endTime = '00:00';
+        } else if (code.contains(',') || code.contains('&')) {
+          isSplit = true;
+          startTime = '00:00';
+          endTime = '07:00';
+          secStart = '19:00';
+          secEnd = '24:00';
+        } else {
+          final resolved = _resolveShiftTimingFromCode(code);
+          startTime = resolved['startTime']!;
+          endTime = resolved['endTime']!;
+          shiftName = resolved['shiftName'];
+        }
+        assignments.add({
+          'gatemanId': uid,
+          'gatemanUserId': uid,
+          'date': dateStr,
+          'dayOfWeek': dayOfWeek,
+          'shiftCode': code,
+          'startTime': startTime,
+          'endTime': endTime,
+          'isSplitShift': isSplit,
+          'secondaryStartTime': secStart,
+          'secondaryEndTime': secEnd,
+          'shiftName': shiftName,
+        });
+      }
+    }
+
+    await _executePublishWeekly(
+      mode: 'SPECIFIC_WEEK',
+      overrideAssignments: assignments,
+      overrideTargetDates: targetDates,
+      overrideWeekStartDate: targetDates.first,
+    );
+  }
+
   void _showShiftPickerSheet(int userId, String staffName, String dayOfWeek, String dateStr) {
     if (!_canManageRoster) return;
 
     final currentCode = _weeklyDraft['${userId}_$dayOfWeek'] ?? '-';
+
+    // Map shiftCode -> assigned staff name (from OTHER staff on this same day) to prevent double-booking
+    final takenByOther = <String, String>{};
+    final matrix = (_weeklyRosterData?['matrix'] as List?) ?? [];
+    for (final staff in matrix) {
+      final otherId = staff['userId'];
+      if (otherId == userId) continue;
+      final otherCode = _weeklyDraft['${otherId}_$dayOfWeek'] ?? '-';
+      if (otherCode != '-' && otherCode != 'W/R' && otherCode != 'N/R') {
+        takenByOther[otherCode] = (staff['fullName'] ?? 'Another Gateman').toString();
+      }
+    }
 
     final options = <Map<String, dynamic>>[];
 
@@ -1586,64 +1978,90 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
 
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Assign Shift: $dayOfWeek', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                        Text('$staffName • $dateStr', style: const TextStyle(fontSize: 12, color: Color(0xFF64748B))),
-                      ],
-                    ),
-                    IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
-                  ],
-                ),
-                const Divider(),
-                ...options.map((opt) {
-                  final code = opt['code'] as String;
-                  final label = opt['label'] as String;
-                  final desc = opt['desc'] as String;
-                  final color = opt['color'] as Color;
-                  final isSelected = currentCode == code;
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.78),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Assign Shift: $dayOfWeek', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                          Text('$staffName • $dateStr', style: const TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                        ],
+                      ),
+                      IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+                    ],
+                  ),
+                  const Divider(),
+                  ...options.map((opt) {
+                    final code = opt['code'] as String;
+                    final label = opt['label'] as String;
+                    final color = opt['color'] as Color;
+                    final isSelected = currentCode == code;
+                    final assignedTo = takenByOther[code];
+                    final isTaken = assignedTo != null && !isSelected;
 
-                  return ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    leading: Container(
-                      width: 44,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: color.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: color, width: 1.5),
+                    return ListTile(
+                      dense: true,
+                      enabled: !isTaken,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      leading: Container(
+                        width: 48,
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: isTaken ? const Color(0xFFF1F5F9) : color.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: isTaken ? const Color(0xFFCBD5E1) : color, width: 1.5),
+                        ),
+                        child: Text(
+                          code,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 11,
+                            color: isTaken ? const Color(0xFF94A3B8) : color,
+                          ),
+                        ),
                       ),
-                      child: Text(
-                        code,
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: color),
+                      title: Text(
+                        label,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13.5,
+                          color: isTaken ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+                        ),
                       ),
-                    ),
-                    title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                    subtitle: Text(desc, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-                    trailing: isSelected ? const Icon(Icons.check_circle, color: Color(0xFF16A34A)) : null,
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      setState(() {
-                        _weeklyDraft['${userId}_$dayOfWeek'] = code;
-                      });
-                    },
-                  );
-                }),
-              ],
+                      subtitle: isTaken
+                          ? Text('Already assigned to $assignedTo', style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)))
+                          : null,
+                      trailing: isSelected
+                          ? const Icon(Icons.check_circle, color: Color(0xFF16A34A))
+                          : (isTaken ? const Icon(Icons.lock_outline, size: 16, color: Color(0xFF94A3B8)) : null),
+                      onTap: isTaken
+                          ? null
+                          : () {
+                              Navigator.pop(ctx);
+                              setState(() {
+                                _weeklyDraft['${userId}_$dayOfWeek'] = code;
+                                _hasUnsavedChanges = true;
+                              });
+                            },
+                    );
+                  }),
+                ],
+              ),
             ),
           ),
         );
@@ -2051,29 +2469,30 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     String selectedRegime = 'AUTO';
 
     final periods = [
-      {'id': 'AUTO', 'label': 'Auto-Detect'},
-      {'id': 'DAILY', 'label': 'Daily (1 Day)'},
-      {'id': 'WEEKLY', 'label': 'Weekly (7 Days)'},
-      {'id': 'MONTHLY', 'label': 'Monthly (30/31 Days)'},
-      {'id': 'YEARLY_CYCLICAL', 'label': 'Yearly Cyclical'},
+      {'id': 'AUTO', 'label': 'Auto'},
+      {'id': 'DAILY', 'label': 'Daily'},
+      {'id': 'WEEKLY', 'label': 'Weekly'},
+      {'id': 'MONTHLY', 'label': 'Monthly'},
+      {'id': 'YEARLY_CYCLICAL', 'label': 'Yearly'},
     ];
 
     final regimes = [
-      {'id': 'AUTO', 'label': 'Auto-Detect'},
-      {'id': '8_HOUR_3_SHIFT', 'label': '3-Shift (8hr)'},
-      {'id': '12_HOUR_2_SHIFT', 'label': '2-Shift (12hr)'},
+      {'id': 'AUTO', 'label': 'Auto'},
+      {'id': '8_HOUR_3_SHIFT', 'label': '3-Shift'},
+      {'id': '12_HOUR_2_SHIFT', 'label': '2-Shift'},
     ];
 
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
       builder: (ctx) {
         return StatefulBuilder(
           builder: (modalCtx, setModalState) {
             return SafeArea(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2083,109 +2502,141 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                         Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                            color: AppColors.primary.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: const Icon(Icons.document_scanner_rounded, color: Color(0xFF10B981), size: 22),
+                          child: const Icon(Icons.document_scanner_rounded, color: AppColors.primary, size: 20),
                         ),
                         const SizedBox(width: 10),
-                        const Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Scan Physical Roster Sheet',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF0F172A)),
-                            ),
-                            Text(
-                              'Multi-Period & Multi-Zone Roster Vision Scanner',
-                              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                            ),
-                          ],
+                        const Expanded(
+                          child: Text(
+                            'Scan Roster',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0F172A)),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 20, color: Color(0xFF64748B)),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => Navigator.pop(ctx),
                         ),
                       ],
                     ),
                     const SizedBox(height: 14),
 
-                    // Quick Filter Chips (Question 2: Option A)
-                    const Text('Roster Period Horizon:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
+                    const Text('Period', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
                     const SizedBox(height: 6),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: periods.map((p) {
-                          final isSel = selectedPeriod == p['id'];
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ChoiceChip(
-                              label: Text(p['label']!, style: TextStyle(fontSize: 11, fontWeight: isSel ? FontWeight.bold : FontWeight.normal)),
-                              selected: isSel,
-                              selectedColor: const Color(0xFF10B981).withValues(alpha: 0.2),
-                              labelStyle: TextStyle(color: isSel ? const Color(0xFF047857) : const Color(0xFF334155)),
-                              onSelected: (_) => setModalState(() => selectedPeriod = p['id']!),
+                    Row(
+                      children: periods.asMap().entries.map((entry) {
+                        final idx = entry.key;
+                        final p = entry.value;
+                        final isSel = selectedPeriod == p['id'];
+                        return Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(right: idx < periods.length - 1 ? 6 : 0),
+                            child: InkWell(
+                              onTap: () => setModalState(() => selectedPeriod = p['id']!),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: isSel ? AppColors.primary : const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  p['label']!,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: isSel ? Colors.white : const Color(0xFF475569),
+                                  ),
+                                ),
+                              ),
                             ),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-
-                    const Text('Shift Regime:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
-                    const SizedBox(height: 6),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: regimes.map((r) {
-                          final isSel = selectedRegime == r['id'];
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ChoiceChip(
-                              label: Text(r['label']!, style: TextStyle(fontSize: 11, fontWeight: isSel ? FontWeight.bold : FontWeight.normal)),
-                              selected: isSel,
-                              selectedColor: AppColors.primary.withValues(alpha: 0.15),
-                              labelStyle: TextStyle(color: isSel ? AppColors.primary : const Color(0xFF334155)),
-                              onSelected: (_) => setModalState(() => selectedRegime = r['id']!),
-                            ),
-                          );
-                        }).toList(),
-                      ),
+                          ),
+                        );
+                      }).toList(),
                     ),
                     const SizedBox(height: 12),
-                    const Divider(height: 1),
 
-                    ListTile(
-                      leading: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: AppColors.primary.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(Icons.camera_alt_rounded, color: AppColors.primary),
-                      ),
-                      title: const Text('Take Photo with Camera', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                      subtitle: const Text('Capture live physical duty chart or register', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-                      trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFF94A3B8)),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _pickAndScanRoster(ImageSource.camera, periodType: selectedPeriod, shiftRegime: selectedRegime);
-                      },
+                    const Text('Shifts', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: regimes.asMap().entries.map((entry) {
+                        final idx = entry.key;
+                        final r = entry.value;
+                        final isSel = selectedRegime == r['id'];
+                        return Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(right: idx < regimes.length - 1 ? 8 : 0),
+                            child: InkWell(
+                              onTap: () => setModalState(() => selectedRegime = r['id']!),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: isSel ? AppColors.primary : const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  r['label']!,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: isSel ? Colors.white : const Color(0xFF475569),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
                     ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF8B5CF6).withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(8),
+                    const SizedBox(height: 16),
+
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                         ),
-                        child: const Icon(Icons.photo_library_rounded, color: Color(0xFF8B5CF6)),
+                        icon: const Icon(Icons.add_a_photo_rounded, size: 19),
+                        label: const Text('Select Photo', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          final source = await showModalBottomSheet<ImageSource>(
+                            context: context,
+                            backgroundColor: Colors.white,
+                            shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+                            builder: (srcCtx) => SafeArea(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ListTile(
+                                    leading: const Icon(Icons.camera_alt_rounded, color: AppColors.primary),
+                                    title: const Text('Take Photo', style: TextStyle(fontWeight: FontWeight.w600)),
+                                    onTap: () => Navigator.pop(srcCtx, ImageSource.camera),
+                                  ),
+                                  const Divider(height: 1),
+                                  ListTile(
+                                    leading: const Icon(Icons.photo_library_rounded, color: AppColors.primary),
+                                    title: const Text('Upload from Gallery', style: TextStyle(fontWeight: FontWeight.w600)),
+                                    onTap: () => Navigator.pop(srcCtx, ImageSource.gallery),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                          if (source != null) {
+                            _pickAndScanRoster(source, periodType: selectedPeriod, shiftRegime: selectedRegime);
+                          }
+                        },
                       ),
-                      title: const Text('Upload from Gallery / Files', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                      subtitle: const Text('Pick scanned chart or saved photo', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
-                      trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFF94A3B8)),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _pickAndScanRoster(ImageSource.gallery, periodType: selectedPeriod, shiftRegime: selectedRegime);
-                      },
                     ),
                   ],
                 ),
@@ -2310,7 +2761,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     }
   }
 
-  void _applyReconciledAiRoster(Map<String, dynamic> reconciledData, {bool publishNow = false}) {
+  Future<void> _applyReconciledAiRoster(Map<String, dynamic> reconciledData, {bool publishNow = false}) async {
     final gate = reconciledData['gate'] as Map<String, dynamic>?;
     final matchedGateId = gate?['id'] as int?;
     if (matchedGateId != null && _selectedWeeklyGateId != matchedGateId) {
@@ -2427,15 +2878,29 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     setState(() {});
 
     if (publishNow) {
+      final targetGid = matchedGateId ?? _selectedWeeklyGateId;
+      if (scannedTimings.isNotEmpty && targetGid != null) {
+        final formattedTimings = scannedTimings.asMap().entries.map((e) {
+          final t = e.value as Map;
+          return {
+            'id': 'shift_${e.key + 1}',
+            'name': (t['name'] ?? 'Shift ${e.key + 1}').toString(),
+            'startTime': (t['startTime'] ?? '06:00').toString(),
+            'endTime': (t['endTime'] ?? '14:00').toString(),
+          };
+        }).toList();
+        await _saveShiftConfig('Scanned Shift Schedule', formattedTimings, targetGateId: targetGid);
+      }
       final publishMode = periodType == 'YEARLY_CYCLICAL' ? 'PERMANENT' : 'SPECIFIC_WEEK';
       _executePublishWeekly(
         mode: publishMode,
         overrideAssignments: scannedAssignments,
         overrideTargetDates: periodType == 'YEARLY_CYCLICAL' ? null : scannedTargetDates,
-        overrideGateId: matchedGateId ?? _selectedWeeklyGateId,
+        overrideGateId: targetGid,
         overrideWeekStartDate: weekStartStr.isNotEmpty ? weekStartStr : _formatDate(_weeklyStartDate),
       );
     } else {
+      setState(() => _hasUnsavedChanges = true);
       AppFeedback.showSuccess(
         context,
         'Physical roster chart applied to weekly matrix. Tap "Publish Roster" to finalize.',
@@ -2443,199 +2908,553 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     }
   }
 
+  String _formatGateLabel(dynamic lcNum, dynamic location) {
+    final num = (lcNum ?? 'LC').toString().trim();
+    final loc = (location ?? '').toString().trim();
+    if (loc.isEmpty) return num;
+    final cleanNum = num.toLowerCase().replaceFirst(RegExp(r'^lc[-–—:\s]*'), '');
+    final cleanLoc = loc.toLowerCase().replaceFirst(RegExp(r'^lc[-–—:\s]*'), '');
+    if (cleanNum == cleanLoc || loc.toLowerCase() == num.toLowerCase()) {
+      return num;
+    }
+    return '$num ($loc)';
+  }
+
+  Widget _buildTopSelectionCard() {
+    final weekStartDateStr = _weeklyRosterData?['weekStartDate'] ?? _formatDate(_weeklyStartDate);
+    final weekEndDateStr = _weeklyRosterData?['weekEndDate'] ?? '';
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFCBD5E1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1. Station row (inside page, never hidden in AppBar)
+          InkWell(
+            onTap: _stations.length > 1
+                ? () async {
+                    if (await _confirmDiscardUnsavedChanges()) {
+                      _openStationSelectionDialog();
+                    }
+                  }
+                : null,
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  const Icon(Icons.train_outlined, size: 18, color: AppColors.primary),
+                  const SizedBox(width: 8),
+                  const Text('Station:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF475569))),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _stationData != null ? '${_stationData!['name']} (${_stationData!['code']})' : 'Select Station',
+                      textAlign: TextAlign.end,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0F172A)),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (_stations.length > 1) ...[
+                    const SizedBox(width: 4),
+                    const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: AppColors.primary),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 14),
+
+          // 2. LC Gate row
+          Row(
+            children: [
+              const Icon(Icons.directions_railway, size: 18, color: AppColors.primary),
+              const SizedBox(width: 8),
+              const Text('LC Gate:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF475569))),
+              const SizedBox(width: 8),
+              if (_gates.isNotEmpty)
+                Expanded(
+                  child: Builder(builder: (context) {
+                    final showAllOption = _selectedPeriod == _RosterPeriod.daily;
+                    final currentVal = (showAllOption && _dailyAllGates)
+                        ? -1
+                        : (_gates.any((g) => g['id'] == _selectedWeeklyGateId)
+                            ? _selectedWeeklyGateId!
+                            : (_gates[0]['id'] as int));
+                    final items = <DropdownMenuItem<int>>[
+                      if (showAllOption)
+                        const DropdownMenuItem<int>(
+                          value: -1,
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Text(
+                            'All Gates (Station)',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.primary),
+                          ),
+                        ),
+                      ..._gates.map<DropdownMenuItem<int>>((g) {
+                        return DropdownMenuItem<int>(
+                          value: g['id'] as int,
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Text(
+                            _formatGateLabel(g['lcNumber'], g['locationName']),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.primary),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        );
+                      }),
+                    ];
+                    return DropdownButton<int>(
+                      value: currentVal,
+                      isDense: true,
+                      isExpanded: true,
+                      underline: const SizedBox(),
+                      alignment: AlignmentDirectional.centerEnd,
+                      items: items,
+                      onChanged: (val) async {
+                        if (val == null) return;
+                        if (!await _confirmDiscardUnsavedChanges()) return;
+                        if (val == -1) {
+                          setState(() => _dailyAllGates = true);
+                          _loadRosterData();
+                        } else {
+                          setState(() {
+                            _dailyAllGates = false;
+                            _selectedWeeklyGateId = val;
+                          });
+                          _loadWeeklyRosterData(gateId: val);
+                        }
+                      },
+                    );
+                  }),
+                )
+              else
+                const Expanded(
+                  child: Text(
+                    'No Gates',
+                    textAlign: TextAlign.end,
+                    style: TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic),
+                  ),
+                ),
+            ],
+          ),
+          const Divider(height: 14),
+
+          // 3. Period Switcher: Daily | Weekly | Monthly | Yearly
+          Row(
+            children: [
+              _buildPeriodChip('Daily', _RosterPeriod.daily),
+              const SizedBox(width: 6),
+              _buildPeriodChip('Weekly', _RosterPeriod.weekly),
+              const SizedBox(width: 6),
+              _buildPeriodChip('Monthly', _RosterPeriod.monthly),
+              const SizedBox(width: 6),
+              _buildPeriodChip('Yearly', _RosterPeriod.yearly),
+            ],
+          ),
+          const SizedBox(height: 8),
+
+          // 4. Date / Week / Month / Yearly Navigator
+          if (_selectedPeriod == _RosterPeriod.daily)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.chevron_left_rounded),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    _previousDay();
+                    if (!_dailyAllGates) {
+                      final sundayOffset = _selectedDate.weekday % 7;
+                      _loadWeeklyRosterData(weekStart: _selectedDate.subtract(Duration(days: sundayOffset)));
+                    }
+                  },
+                ),
+                InkWell(
+                  onTap: () async {
+                    await _pickDate();
+                    if (!_dailyAllGates) {
+                      final sundayOffset = _selectedDate.weekday % 7;
+                      _loadWeeklyRosterData(weekStart: _selectedDate.subtract(Duration(days: sundayOffset)));
+                    }
+                  },
+                  child: Row(
+                    children: [
+                      const Icon(Icons.calendar_today_rounded, size: 15, color: AppColors.primary),
+                      const SizedBox(width: 6),
+                      Text(
+                        _formatDisplayDate(_selectedDate),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.chevron_right_rounded),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    _nextDay();
+                    if (!_dailyAllGates) {
+                      final sundayOffset = _selectedDate.weekday % 7;
+                      _loadWeeklyRosterData(weekStart: _selectedDate.subtract(Duration(days: sundayOffset)));
+                    }
+                  },
+                ),
+              ],
+            )
+          else if (_selectedPeriod == _RosterPeriod.weekly)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                IconButton(icon: const Icon(Icons.chevron_left_rounded), visualDensity: VisualDensity.compact, onPressed: _previousWeek),
+                InkWell(
+                  onTap: _pickWeekStartDate,
+                  child: Row(
+                    children: [
+                      const Icon(Icons.calendar_month_outlined, size: 15, color: AppColors.primary),
+                      const SizedBox(width: 6),
+                      Text(
+                        '$weekStartDateStr to $weekEndDateStr',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(icon: const Icon(Icons.chevron_right_rounded), visualDensity: VisualDensity.compact, onPressed: _nextWeek),
+              ],
+            )
+          else if (_selectedPeriod == _RosterPeriod.monthly)
+            Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    IconButton(icon: const Icon(Icons.chevron_left_rounded), visualDensity: VisualDensity.compact, onPressed: _previousMonth),
+                    Row(
+                      children: [
+                        const Icon(Icons.date_range_rounded, size: 15, color: AppColors.primary),
+                        const SizedBox(width: 6),
+                        Text(
+                          _formatMonthYear(_weeklyStartDate),
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
+                        ),
+                      ],
+                    ),
+                    IconButton(icon: const Icon(Icons.chevron_right_rounded), visualDensity: VisualDensity.compact, onPressed: _nextMonth),
+                  ],
+                ),
+                _buildMonthWeekChips(),
+              ],
+            )
+          else
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.all_inclusive_rounded, size: 15, color: AppColors.primary),
+                  SizedBox(width: 6),
+                  Text(
+                    'Master Cycle (Repeats All Year)',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMonthWeekChips() {
+    final firstOfMonth = DateTime(_weeklyStartDate.year, _weeklyStartDate.month, 1);
+    final firstSunday = firstOfMonth.subtract(Duration(days: firstOfMonth.weekday % 7));
+    final lastOfMonth = DateTime(_weeklyStartDate.year, _weeklyStartDate.month + 1, 0);
+
+    final weekStarts = <DateTime>[];
+    var cursor = firstSunday;
+    while (!cursor.isAfter(lastOfMonth) && weekStarts.length < 5) {
+      weekStarts.add(cursor);
+      cursor = cursor.add(const Duration(days: 7));
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        children: weekStarts.asMap().entries.map((entry) {
+          final idx = entry.key;
+          final ws = entry.value;
+          final isSel = _formatDate(ws) == _formatDate(_weeklyStartDate);
+          return Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(right: idx < weekStarts.length - 1 ? 6 : 0),
+              child: InkWell(
+                onTap: () => _loadWeeklyRosterData(weekStart: ws),
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: isSel ? AppColors.primary.withValues(alpha: 0.14) : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: isSel ? AppColors.primary : const Color(0xFFE2E8F0)),
+                  ),
+                  child: Text(
+                    'Wk ${idx + 1}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: isSel ? AppColors.primary : const Color(0xFF64748B),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildPeriodChip(String label, _RosterPeriod period) {
+    final selected = _selectedPeriod == period;
+    return Expanded(
+      child: InkWell(
+        onTap: () => _selectPeriod(period),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? AppColors.primary : const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: selected ? Colors.white : const Color(0xFF475569),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactActionStrip() {
+    if (!_canManageRoster) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: _openRosterScanPicker,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: const Color(0xFF0F172A),
+                side: const BorderSide(color: Color(0xFFCBD5E1)),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              icon: const Icon(Icons.camera_alt_outlined, size: 17, color: AppColors.primary),
+              label: const Text('Scan Roster', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: _openShiftConfigDialog,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: const Color(0xFF0F172A),
+                side: const BorderSide(color: Color(0xFFCBD5E1)),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              icon: const Icon(Icons.tune_rounded, size: 17, color: AppColors.primary),
+              label: const Text('Shift Timings', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildWeeklyRosterView() {
     if (_isLoadingWeekly) {
       return const Center(child: CircularProgressIndicator());
     }
 
-    final gate = _weeklyRosterData?['gate'] ?? {};
-    final days = (_weeklyRosterData?['days'] as List?) ?? [];
+    final allDays = (_weeklyRosterData?['days'] as List?) ?? [];
+    final selectedDateStr = _formatDate(_selectedDate);
+    final days = (_selectedPeriod == _RosterPeriod.daily && !_dailyAllGates)
+        ? allDays.where((d) => d['date']?.toString() == selectedDateStr).toList()
+        : allDays;
     final matrix = (_weeklyRosterData?['matrix'] as List?) ?? [];
 
     final weekStartDateStr = _weeklyRosterData?['weekStartDate'] ?? _formatDate(_weeklyStartDate);
     final weekEndDateStr = _weeklyRosterData?['weekEndDate'] ?? '';
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(14),
+      padding: EdgeInsets.fromLTRB(14, _isDutyStaff ? 14 : 0, 14, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. LC Gate Selector & Week Nav
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFCBD5E1)),
-            ),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.directions_railway, size: 18, color: AppColors.primary),
-                    const SizedBox(width: 8),
-                    const Text('Select LC Gate: ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B))),
-                    const SizedBox(width: 4),
-                    if (_gates.isNotEmpty)
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: Builder(builder: (context) {
-                            final hasMatch = _gates.any((g) => g['id'] == _selectedWeeklyGateId);
-                            final validId = hasMatch ? _selectedWeeklyGateId : (_gates[0]['id'] as int);
-                            return DropdownButton<int>(
-                              value: validId,
-                              isDense: true,
-                              isExpanded: true,
-                              underline: const SizedBox(),
-                              alignment: AlignmentDirectional.centerEnd,
-                              items: _gates.map<DropdownMenuItem<int>>((g) {
-                                final num = g['lcNumber'] ?? 'LC';
-                                final loc = g['locationName'] ?? '';
-                                return DropdownMenuItem<int>(
-                                  value: g['id'] as int,
-                                  alignment: AlignmentDirectional.centerEnd,
-                                  child: Text(
-                                    loc.isNotEmpty ? '$num ($loc)' : num,
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.primary),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                );
-                              }).toList(),
-                              onChanged: (val) {
-                                if (val != null) {
-                                  setState(() => _selectedWeeklyGateId = val);
-                                  _loadWeeklyRosterData(gateId: val);
-                                }
-                              },
-                            );
-                          }),
-                        ),
-                      )
-                    else
-                      const Expanded(
-                        child: Text(
-                          'No Gates Configured',
-                          textAlign: TextAlign.end,
-                          style: TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic),
-                        ),
-                      ),
-                  ],
-                ),
-                const Divider(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.chevron_left_rounded),
-                      onPressed: _previousWeek,
-                      tooltip: 'Previous Week',
-                    ),
-                    InkWell(
-                      onTap: _pickWeekStartDate,
-                      child: Row(
-                        children: [
-                          const Icon(Icons.calendar_month_outlined, size: 16, color: AppColors.primary),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Week: $weekStartDateStr to $weekEndDateStr',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.chevron_right_rounded),
-                      onPressed: _nextWeek,
-                      tooltip: 'Next Week',
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // 2. AI Scan Physical Roster Card (Gemini 3.5 Flash)
-          if (_canManageRoster) ...[
+          // Duty staff (Gateman/Restkeeper) keep a simple read-only Gate + Week selector
+          if (_isDutyStaff) ...[
             Container(
-              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF0F172A), Color(0xFF1E293B)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 8,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFCBD5E1)),
               ),
-              padding: const EdgeInsets.all(12),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF10B981).withValues(alpha: 0.2),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(Icons.document_scanner_rounded, color: Color(0xFF10B981), size: 18),
-                      ),
+                      const Icon(Icons.directions_railway, size: 18, color: AppColors.primary),
                       const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Scan Physical Roster Sheet',
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5),
+                      const Text('LC Gate: ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E293B))),
+                      if (_gates.isNotEmpty)
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: Builder(builder: (context) {
+                              final hasMatch = _gates.any((g) => g['id'] == _selectedWeeklyGateId);
+                              final validId = hasMatch ? _selectedWeeklyGateId : (_gates[0]['id'] as int);
+                              return DropdownButton<int>(
+                                value: validId,
+                                isDense: true,
+                                isExpanded: true,
+                                underline: const SizedBox(),
+                                alignment: AlignmentDirectional.centerEnd,
+                                items: _gates.map<DropdownMenuItem<int>>((g) {
+                                  return DropdownMenuItem<int>(
+                                    value: g['id'] as int,
+                                    alignment: AlignmentDirectional.centerEnd,
+                                    child: Text(
+                                      _formatGateLabel(g['lcNumber'], g['locationName']),
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.primary),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  );
+                                }).toList(),
+                                onChanged: (val) {
+                                  if (val != null) {
+                                    setState(() => _selectedWeeklyGateId = val);
+                                    _loadWeeklyRosterData(gateId: val);
+                                  }
+                                },
+                              );
+                            }),
+                          ),
                         ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF10B981),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text('Auto-Scan', style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w800)),
-                      ),
+                    ],
+                  ),
+                  const Divider(height: 14),
+                  Row(
+                    children: [
+                      _buildPeriodChip('Daily', _RosterPeriod.daily),
+                      const SizedBox(width: 6),
+                      _buildPeriodChip('Weekly', _RosterPeriod.weekly),
+                      const SizedBox(width: 6),
+                      _buildPeriodChip('Monthly', _RosterPeriod.monthly),
+                      const SizedBox(width: 6),
+                      _buildPeriodChip('Yearly', _RosterPeriod.yearly),
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Text(
-                    'Auto-extract shifts & gatemen from PWI/CPWI physical duty charts',
-                    style: TextStyle(color: Colors.white.withValues(alpha: 0.75), fontSize: 11),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: _openRosterScanPicker,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF10B981),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(vertical: 9),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  if (_selectedPeriod == _RosterPeriod.daily)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.chevron_left_rounded),
+                          onPressed: () {
+                            _previousDay();
+                            final sundayOffset = _selectedDate.weekday % 7;
+                            _loadWeeklyRosterData(weekStart: _selectedDate.subtract(Duration(days: sundayOffset)));
+                          },
+                        ),
+                        InkWell(
+                          onTap: () async {
+                            await _pickDate();
+                            final sundayOffset = _selectedDate.weekday % 7;
+                            _loadWeeklyRosterData(weekStart: _selectedDate.subtract(Duration(days: sundayOffset)));
+                          },
+                          child: Text(
+                            _formatDisplayDate(_selectedDate),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.chevron_right_rounded),
+                          onPressed: () {
+                            _nextDay();
+                            final sundayOffset = _selectedDate.weekday % 7;
+                            _loadWeeklyRosterData(weekStart: _selectedDate.subtract(Duration(days: sundayOffset)));
+                          },
+                        ),
+                      ],
+                    )
+                  else if (_selectedPeriod == _RosterPeriod.weekly)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        IconButton(icon: const Icon(Icons.chevron_left_rounded), onPressed: _previousWeek),
+                        InkWell(
+                          onTap: _pickWeekStartDate,
+                          child: Text(
+                            '$weekStartDateStr to $weekEndDateStr',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
+                          ),
+                        ),
+                        IconButton(icon: const Icon(Icons.chevron_right_rounded), onPressed: _nextWeek),
+                      ],
+                    )
+                  else if (_selectedPeriod == _RosterPeriod.monthly)
+                    Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            IconButton(icon: const Icon(Icons.chevron_left_rounded), onPressed: _previousMonth),
+                            Text(
+                              _formatMonthYear(_weeklyStartDate),
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
+                            ),
+                            IconButton(icon: const Icon(Icons.chevron_right_rounded), onPressed: _nextMonth),
+                          ],
+                        ),
+                        _buildMonthWeekChips(),
+                      ],
+                    )
+                  else
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'Master Cycle (Repeats All Year)',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F172A)),
                       ),
-                      icon: const Icon(Icons.camera_alt_outlined, size: 16),
-                      label: const Text('Scan & Digitize Roster', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
                     ),
-                  ),
                 ],
               ),
             ),
+            const SizedBox(height: 12),
           ],
 
-          // Temporary Overrides Notice Banner
-          if (_weeklyRosterData?['hasOverridesThisWeek'] == true) ...[
+          // Compact 1-line override chip (only when overrides exist)
+          if (_weeklyRosterData?['hasOverridesThisWeek'] == true && !_isDutyStaff) ...[
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
                 color: const Color(0xFFFFFBEB),
                 borderRadius: BorderRadius.circular(8),
@@ -2643,12 +3462,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.info_outline, size: 16, color: Color(0xFFB45309)),
-                  const SizedBox(width: 8),
+                  const Icon(Icons.info_outline, size: 15, color: Color(0xFFB45309)),
+                  const SizedBox(width: 6),
                   const Expanded(
                     child: Text(
-                      'Notice: This week contains specific date overrides. Other weeks automatically follow the Permanent Master Cycle.',
-                      style: TextStyle(fontSize: 11.5, color: Color(0xFF92400E)),
+                      'Custom dates active',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF92400E)),
                     ),
                   ),
                   if (_canManageRoster)
@@ -2656,10 +3475,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                       onPressed: () => _executePublishWeekly(mode: 'RESET'),
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        minimumSize: const Size(0, 26),
+                        minimumSize: const Size(0, 24),
                         visualDensity: VisualDensity.compact,
                       ),
-                      child: const Text('Reset Week', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFB45309))),
+                      child: const Text('Reset', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFFB45309))),
                     ),
                 ],
               ),
@@ -2667,40 +3486,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             const SizedBox(height: 10),
           ],
 
-          // 2. Official Document Header Card (LC-91 Format)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFF94A3B8)),
-              boxShadow: [
-                BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 4, offset: const Offset(0, 2)),
-              ],
-            ),
-            child: Column(
-              children: [
-                const Text(
-                  'DUTY ROSTER',
-                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17, letterSpacing: 1.5, color: Color(0xFF0F172A)),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'LC NO. - ${(gate['lcNumber']?.toString() ?? '91').replaceAll(RegExp(r'^(?:LC\s*[-–—:]?\s*)+', caseSensitive: false), '').trim()}',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1E3A8A)),
-                ),
-                if (gate['locationName'] != null)
-                  Text(
-                    '${gate['locationName']} • ${gate['stationName'] ?? ''}',
-                    style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // 3. Weekly Matrix Table
+          // Roster Matrix Table
           if (matrix.isEmpty)
             Container(
               padding: const EdgeInsets.all(24),
@@ -2732,12 +3518,14 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                       ...days.map((d) {
                         final name = d['dayOfWeek'].toString();
                         final dStr = (d['date'] as String).substring(5); // MM-DD
+                        final showDate = _selectedPeriod != _RosterPeriod.yearly;
                         return DataColumn(
                           label: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0F172A))),
-                              Text(dStr, style: const TextStyle(fontSize: 10, color: Color(0xFF64748B))),
+                              if (showDate)
+                                Text(dStr, style: const TextStyle(fontSize: 10, color: Color(0xFF64748B))),
                             ],
                           ),
                         );
@@ -2895,10 +3683,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                     : const Icon(Icons.verified_user_rounded, size: 18, color: Colors.white),
                 label: Text(
-                  _isPublishingWeekly ? 'Publishing Weekly Schedule...' : 'Publish Weekly Roster (SSE/P.WAY)',
+                  (_isPublishingWeekly || _isPublishing) ? 'Publishing...' : 'Publish Roster',
                   style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
                 ),
-                onPressed: _isPublishingWeekly ? null : _openPublishScopeDialog,
+                onPressed: (_isPublishingWeekly || _isPublishing) ? null : _publishActiveRoster,
               ),
             ),
           ],
@@ -2910,9 +3698,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: widget.onBack == null && Navigator.canPop(context),
-      onPopInvokedWithResult: (didPop, _) {
+      canPop: !_hasUnsavedChanges && widget.onBack == null && Navigator.canPop(context),
+      onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        if (!await _confirmDiscardUnsavedChanges()) return;
+        if (!mounted) return;
         if (widget.onBack != null) {
           widget.onBack!();
         } else if (Navigator.canPop(context)) {
@@ -2925,7 +3715,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
           leading: IconButton(
             icon: const Icon(Icons.arrow_back, color: Colors.white),
             tooltip: 'Back',
-            onPressed: () {
+            onPressed: () async {
+              if (!await _confirmDiscardUnsavedChanges()) return;
+              if (!mounted) return;
               if (widget.onBack != null) {
                 widget.onBack!();
               } else if (Navigator.canPop(context)) {
@@ -2933,139 +3725,71 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
               }
             },
           ),
-          title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Duty Roster & Shifts',
-              style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold, color: Colors.white),
+          title: const Text(
+            'Gate Roster',
+            style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold, color: Colors.white),
+          ),
+          backgroundColor: const Color(0xFF0D47A1),
+          foregroundColor: Colors.white,
+          iconTheme: const IconThemeData(color: Colors.white),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh, color: Colors.white, size: 22),
+              tooltip: 'Refresh',
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                _loadRosterData();
+                if (_isGateman) {
+                  _loadMyShifts();
+                } else if (!_dailyAllGates) {
+                  _loadWeeklyRosterData();
+                }
+              },
             ),
-            InkWell(
-              onTap: _stations.length > 1 ? _openStationSelectionDialog : null,
-              borderRadius: BorderRadius.circular(4),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 1),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+          ],
+          bottom: _isDutyStaff
+              ? TabBar(
+                  controller: _tabController,
+                  indicatorColor: Colors.white,
+                  indicatorWeight: 3.0,
+                  labelColor: Colors.white,
+                  unselectedLabelColor: Colors.white60,
+                  labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
+                  tabs: [
+                    Tab(text: 'My Shifts (${_myShifts.length})'),
+                    const Tab(text: 'Gate Roster'),
+                  ],
+                )
+              : null,
+        ),
+        body: Column(
+          children: [
+            if (_isZonalOfficer) _buildZonalDivisionSelector(),
+            if (_isDutyStaff)
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
                   children: [
-                    Flexible(
-                      child: Text(
-                        _stationData != null ? '${_stationData!['name']} (${_stationData!['code']})' : 'Railway Station',
-                        style: const TextStyle(fontSize: 11, color: Colors.white70),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (_stations.length > 1) ...[
-                      const SizedBox(width: 3),
-                      const Icon(Icons.arrow_drop_down, size: 16, color: Colors.white70),
-                    ],
+                    _buildMyShiftsView(),
+                    _buildWeeklyRosterView(),
                   ],
                 ),
+              )
+            else ...[
+              _buildTopSelectionCard(),
+              _buildCompactActionStrip(),
+              Expanded(
+                child: (_selectedPeriod == _RosterPeriod.daily && _dailyAllGates)
+                    ? _buildRosterChartContent()
+                    : _buildWeeklyRosterView(),
               ),
-            ),
+            ],
           ],
         ),
-        backgroundColor: const Color(0xFF0D47A1),
-        foregroundColor: Colors.white,
-        iconTheme: const IconThemeData(color: Colors.white),
-        actions: [
-          if (_canManageRoster) ...[
-            IconButton(
-              icon: const Icon(Icons.tune_rounded, color: Colors.white, size: 22),
-              tooltip: 'Shift Timings Configurator',
-              visualDensity: VisualDensity.compact,
-              onPressed: _openShiftConfigDialog,
-            ),
-          ],
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white, size: 22),
-            tooltip: 'Refresh',
-            visualDensity: VisualDensity.compact,
-            onPressed: () {
-              _loadRosterData();
-              if (_isGateman) _loadMyShifts();
-            },
-          ),
-        ],
-        bottom: TabBar(
-          controller: _tabController,
-          indicatorColor: Colors.white,
-          indicatorWeight: 3.0,
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white60,
-          labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-          unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
-          tabs: _isDutyStaff
-              ? [
-                  Tab(text: 'My Shifts (${_myShifts.length})'),
-                  const Tab(text: 'Weekly Roster'),
-                ]
-              : [
-                  Tab(text: _weeklyGateNumber.isNotEmpty ? 'Weekly ($_weeklyGateNumber)' : 'Weekly Roster'),
-                  const Tab(text: 'Station Matrix'),
-                ],
-        ),
-      ),
-      body: Column(
-        children: [
-          if (_isZonalOfficer) _buildZonalDivisionSelector(),
-          Expanded(
-            child: _isDutyStaff
-                ? TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildMyShiftsView(),
-                      _buildWeeklyRosterView(),
-                    ],
-                  )
-                : TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildWeeklyRosterView(),
-                      _buildRosterChartContent(),
-                    ],
-                  ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: _canManageRoster && !_isDutyStaff
-          ? (_tabController.index == 0 ? _buildWeeklyPublishActionBar() : _buildPublishActionBar())
-          : null,
-      ),
-    );
-  }
-
-  Widget _buildPublishActionBar() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 10, offset: const Offset(0, -3)),
-        ],
-      ),
-      child: SafeArea(
-        child: Row(
-          children: [
-            Expanded(
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                icon: _isPublishing
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : const Icon(Icons.send_rounded, size: 18, color: Colors.white),
-                label: Text(
-                  _isPublishing ? 'Publishing & Dispatching...' : 'Publish Roster & Notify Gatemen',
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
-                ),
-                onPressed: _isPublishing ? null : _publishRoster,
-              ),
-            ),
-          ],
-        ),
+        bottomNavigationBar: _canManageRoster && !_isDutyStaff
+            ? _buildWeeklyPublishActionBar()
+            : null,
       ),
     );
   }
@@ -3094,48 +3818,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     }
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Date Selector Bar
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFCBD5E1)),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.chevron_left_rounded, size: 22),
-                  onPressed: _previousDay,
-                  tooltip: 'Previous Day',
-                ),
-                InkWell(
-                  onTap: _pickDate,
-                  child: Row(
-                    children: [
-                      const Icon(Icons.calendar_today_rounded, size: 16, color: AppColors.primary),
-                      const SizedBox(width: 8),
-                      Text(
-                        _formatDisplayDate(_selectedDate),
-                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.chevron_right_rounded, size: 22),
-                  onPressed: _nextDay,
-                  tooltip: 'Next Day',
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
 
           // 2. Active Shifts Schedule Header Card
           Container(
@@ -3601,18 +4287,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             children: [
               const Icon(Icons.event_available_outlined, size: 48, color: Colors.grey),
               const SizedBox(height: 12),
-              const Text('No Upcoming Scheduled Duties', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+              const Text('No shifts scheduled', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
               const SizedBox(height: 6),
               Text(
-                'When your Restkeeper publishes your gate duty roster, your assigned shifts will appear here.',
+                'Shifts published by your PWI / CPWI will appear here.',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
-                icon: const Icon(Icons.refresh, size: 16),
-                label: const Text('Refresh Duties'),
-                onPressed: _loadMyShifts,
+                style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600),
               ),
             ],
           ),

@@ -261,7 +261,7 @@ export function canApproveRequest(approver: any, request: any, approverGateIds: 
       targetDivision = parsed.division || targetDivision;
       targetStationId = parsed.stationId !== undefined ? parsed.stationId : targetStationId;
       targetGateIds = parsed.gateIds || targetGateIds;
-    } catch {}
+    } catch { }
   }
 
   const targetCfg = getDesignationConfig(targetDesignation);
@@ -282,7 +282,7 @@ export function canApproveRequest(approver: any, request: any, approverGateIds: 
   // Normal hierarchical check: Approver designation must match immediate superior
   const approverDesigName = approver.designation || (typeof approver.role === 'string' ? approver.role : approver.role?.name);
   const approverCfg = getDesignationConfig(approverDesigName);
-  
+
   if (isDeveloper) {
     // Developer & System Admin can approve all roles in Engineering and Operations
     return { allowed: true, isGovernanceIntervention: true };
@@ -340,24 +340,22 @@ export function canApproveRequest(approver: any, request: any, approverGateIds: 
     };
   }
 
-  // If approver is an Engineering Supervisor approving a Gateman:
-  // Must be in the same station or responsible for the Gateman's requested gate!
-  if (approverCfg.name === 'Engineering Supervisor' && targetCfg.name === 'Gateman') {
-    if (approver.stationId && targetStationId && approver.stationId !== targetStationId) {
+  // If approver is a PWI approving a Gateman or Restkeeper:
+  // Strictly restricted to the LC Gate(s) explicitly assigned to the PWI (no fallback).
+  if (approverCfg.name === 'PWI' && (targetCfg.name === 'Gateman' || targetCfg.name === 'Restkeeper')) {
+    if (approverGateIds.length === 0) {
       return {
         allowed: false,
-        reason: 'Engineering Supervisor can only review Gatemen assigned to their own station.'
+        reason: 'PWI has no assigned LC Gates to review Gateman/Restkeeper applications.'
       };
     }
     const reqGateIds: number[] = Array.isArray(targetGateIds) ? targetGateIds : [];
-    if (approverGateIds.length > 0 && reqGateIds.length > 0) {
-      const hasOverlap = reqGateIds.some(gid => approverGateIds.includes(gid));
-      if (!hasOverlap) {
-        return {
-          allowed: false,
-          reason: 'Engineering Supervisor can only review Gatemen for level crossings explicitly under their supervision.'
-        };
-      }
+    const hasOverlap = reqGateIds.some(gid => approverGateIds.includes(gid));
+    if (!hasOverlap) {
+      return {
+        allowed: false,
+        reason: 'PWI can only review Gatemen/Restkeepers for LC Gates explicitly assigned to them.'
+      };
     }
   }
 
@@ -420,7 +418,7 @@ export function canAssignRole(
   }
 
   // Find target designation config matching the target role
-  const targetCfg = getDesignationConfig(roleName) || 
+  const targetCfg = getDesignationConfig(roleName) ||
     Object.values(DESIGNATIONS).find(d => d.defaultRoleName.toLowerCase() === roleName.toLowerCase());
 
   if (!targetCfg) {
@@ -562,6 +560,25 @@ export async function buildUserManagementWhereClause(viewer: any, prisma: Prisma
           { zone: { equals: viewerZone, mode: 'insensitive' } },
           { station: { zone: { equals: viewerZone, mode: 'insensitive' } } }
         ]
+      });
+    }
+
+    // Strict LC Gate isolation for PWI: only see subordinates assigned to the PWI's exact LC Gate(s), no fallback.
+    if (viewerCfg.name === 'PWI') {
+      const viewerGates = await prisma.userGate.findMany({
+        where: { userId: effectiveViewer.id },
+        select: { gateId: true }
+      });
+      const viewerGateIds = viewerGates.map(ug => ug.gateId);
+      if (viewerGateIds.length === 0) {
+        return { id: -1 };
+      }
+      baseConditions.push({
+        assignedGates: {
+          some: {
+            gateId: { in: viewerGateIds }
+          }
+        }
       });
     }
   } else if (viewerCfg.level === 'STATION') {
