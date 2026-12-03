@@ -1745,8 +1745,8 @@ router.post('/add-gateman', async (req: any, res, next) => {
       }
       const cleanMobile = (data.mobile || '').replace(/\D/g, '').slice(-10);
       const cleanEmpId = (data.employeeId || '').trim();
-      if (!cleanMobile && !cleanEmpId) {
-        return res.status(400).json({ error: 'Provide either Mobile Number or Employee ID' });
+      if (cleanMobile.length !== 10) {
+        return res.status(400).json({ error: 'Valid 10-digit Mobile Number is required' });
       }
 
       // Check if already registered by mobile or employeeId

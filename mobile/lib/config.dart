@@ -65,7 +65,6 @@ Future<void> initDynamicConfig() async {
             : remoteValue;
         _dynamicBaseUrl = cleanUrl;
         await prefs.setString('cached_backend_base_url', cleanUrl);
-        debugPrint('[DynamicConfig] Synced active baseUrl from Firestore: $cleanUrl');
       }
     }
   } catch (e) {

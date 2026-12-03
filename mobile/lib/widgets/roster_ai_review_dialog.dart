@@ -1,15 +1,15 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../main.dart';
 
 class RosterAiReviewDialog extends StatefulWidget {
-  final File? imageFile;
+  final Uint8List? imageBytes;
   final Map<String, dynamic> scanResult;
   final Function(Map<String, dynamic> reconciledData, bool publishNow) onApply;
 
   const RosterAiReviewDialog({
     super.key,
-    required this.imageFile,
+    required this.imageBytes,
     required this.scanResult,
     required this.onApply,
   });
@@ -411,7 +411,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                   ),
                                 ],
                               ),
-                              if (widget.imageFile != null)
+                              if (widget.imageBytes != null)
                                 InkWell(
                                   onTap: () => setState(() => _showImagePreview = !_showImagePreview),
                                   child: Row(
@@ -432,7 +432,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                     ),
 
                     // Expandable Photo Preview
-                    if (_showImagePreview && widget.imageFile != null) ...[
+                    if (_showImagePreview && widget.imageBytes != null) ...[
                       const SizedBox(height: 10),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(10),
@@ -442,8 +442,8 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                           decoration: BoxDecoration(
                             border: Border.all(color: const Color(0xFFCBD5E1)),
                           ),
-                          child: Image.file(
-                            widget.imageFile!,
+                          child: Image.memory(
+                            widget.imageBytes!,
                             fit: BoxFit.contain,
                           ),
                         ),

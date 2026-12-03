@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
-import 'dart:io';
 import 'package:image_picker/image_picker.dart';
 import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -2649,7 +2648,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       final picked = await _imagePicker.pickImage(source: source, imageQuality: 90);
       if (picked == null || !mounted) return;
 
-      final imageFile = File(picked.path);
+      final imageBytes = await picked.readAsBytes();
+      final fileName = picked.name.isNotEmpty ? picked.name : 'roster.jpg';
+      if (!mounted) return;
 
       // Show Progress Dialog
       showDialog(
@@ -2704,11 +2705,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       request.fields['weekStartDate'] = _formatDate(_weeklyStartDate);
       request.fields['periodType'] = periodType;
       request.fields['shiftRegime'] = shiftRegime;
-      final ext = imageFile.path.split('.').last.toLowerCase();
+      final ext = fileName.split('.').last.toLowerCase();
       final subType = (ext == 'png') ? 'png' : (ext == 'webp' ? 'webp' : 'jpeg');
-      request.files.add(await http.MultipartFile.fromPath(
+      request.files.add(http.MultipartFile.fromBytes(
         'image',
-        imageFile.path,
+        imageBytes,
+        filename: fileName,
         contentType: MediaType('image', subType),
       ));
 
@@ -2728,7 +2730,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             context: context,
             barrierDismissible: false,
             builder: (ctx) => RosterAiReviewDialog(
-              imageFile: imageFile,
+              imageBytes: imageBytes,
               scanResult: scanResult,
               onApply: (reconciledData, publishNow) {
                 _applyReconciledAiRoster(reconciledData, publishNow: publishNow);
@@ -3501,7 +3503,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                                 controller: mobileController,
                                 keyboardType: TextInputType.phone,
                                 decoration: InputDecoration(
-                                  labelText: 'Mobile Number',
+                                  labelText: 'Mobile Number *',
                                   isDense: true,
                                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                                 ),
@@ -3510,7 +3512,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                               TextField(
                                 controller: empIdController,
                                 decoration: InputDecoration(
-                                  labelText: 'Employee ID',
+                                  labelText: 'Employee ID (Optional)',
                                   isDense: true,
                                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                                 ),
@@ -3532,8 +3534,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                                             AppFeedback.showError(context, 'Enter Gateman full name.');
                                             return;
                                           }
-                                          if (mobileController.text.trim().isEmpty && empIdController.text.trim().isEmpty) {
-                                            AppFeedback.showError(context, 'Enter Mobile Number or Employee ID.');
+                                          final cleanMob = mobileController.text.replaceAll(RegExp(r'\D'), '');
+                                          if (cleanMob.length != 10) {
+                                            AppFeedback.showError(context, 'Enter a valid 10-digit mobile number.');
                                             return;
                                           }
                                           submitAdd(setModalState: setModalState, sheetCtx: sheetCtx);
