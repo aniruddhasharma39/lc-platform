@@ -964,18 +964,40 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                           underline: const SizedBox(),
                                           hint: const Text('Select active Gateman', style: TextStyle(fontSize: 12, color: Colors.red)),
                                           items: _candidateGatemen.map<DropdownMenuItem<int>>((c) {
+                                            final candId = c['id'] as int;
                                             final name = c['fullName'] ?? 'Unknown';
                                             final empId = c['employeeId'] ?? '';
                                             final desig = c['designation'] ?? c['role'] ?? 'Gateman';
                                             final isGateAssigned = c['isGateAssigned'] == true;
+
+                                            String? assignedOtherLabel;
+                                            for (var i = 0; i < _staffRows.length; i++) {
+                                              if (i == rowIndex) continue;
+                                              if (_staffRows[i]['matchedUser']?['id'] == candId) {
+                                                final sc = (_staffRows[i]['staffCode'] ?? '').toString().trim();
+                                                assignedOtherLabel = sc.isNotEmpty
+                                                    ? 'Assigned ($sc)'
+                                                    : 'Assigned (#${i + 1})';
+                                                break;
+                                              }
+                                            }
+                                            final isAlreadyUsed = assignedOtherLabel != null;
+
                                             return DropdownMenuItem<int>(
-                                              value: c['id'] as int,
+                                              value: candId,
+                                              enabled: !isAlreadyUsed,
                                               child: Row(
                                                 children: [
                                                   Expanded(
                                                     child: Text(
                                                       '$name ($desig${empId.isNotEmpty ? " • $empId" : ""})',
-                                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        fontWeight: FontWeight.w600,
+                                                        color: isAlreadyUsed
+                                                            ? const Color(0xFF94A3B8)
+                                                            : const Color(0xFF0F172A),
+                                                      ),
                                                       overflow: TextOverflow.ellipsis,
                                                     ),
                                                   ),
@@ -983,15 +1005,21 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                                                     margin: const EdgeInsets.only(left: 4),
                                                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                                     decoration: BoxDecoration(
-                                                      color: isGateAssigned ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7),
+                                                      color: isAlreadyUsed
+                                                          ? const Color(0xFFF1F5F9)
+                                                          : (isGateAssigned ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7)),
                                                       borderRadius: BorderRadius.circular(4),
                                                     ),
                                                     child: Text(
-                                                      isGateAssigned ? 'Gate Staff' : 'Relief',
+                                                      isAlreadyUsed
+                                                          ? assignedOtherLabel
+                                                          : (isGateAssigned ? 'Gate Staff' : 'Relief'),
                                                       style: TextStyle(
                                                         fontSize: 9.5,
                                                         fontWeight: FontWeight.bold,
-                                                        color: isGateAssigned ? const Color(0xFF15803D) : const Color(0xFFB45309),
+                                                        color: isAlreadyUsed
+                                                            ? const Color(0xFF64748B)
+                                                            : (isGateAssigned ? const Color(0xFF15803D) : const Color(0xFFB45309)),
                                                       ),
                                                     ),
                                                   ),
