@@ -1359,6 +1359,15 @@ router.post('/publish-weekly', async (req: any, res, next) => {
     const stationId = gate.stationId || 1;
     const mode = data.mode || 'SPECIFIC_WEEK';
 
+    if (mode !== 'RESET') {
+      const validCount = (data.assignments || []).filter((a) => a.shiftCode && a.shiftCode !== '-').length;
+      if (validCount === 0) {
+        return res.status(400).json({
+          error: 'Cannot publish an empty roster. Please add at least one Gateman and assign shifts.',
+        });
+      }
+    }
+
     // Collect target dates for conflict detection, cleanup, and publishing
     let targetDates: string[] = [];
     if (data.targetDates && Array.isArray(data.targetDates) && data.targetDates.length > 0) {

@@ -1610,7 +1610,12 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         ? allDays.where((d) => d['date']?.toString() == selectedDateStr).toList()
         : allDays;
     final matrix = (_weeklyRosterData!['matrix'] as List?) ?? [];
-    if (matrix.isEmpty || daysToCheck.isEmpty) return warnings;
+    if (matrix.isEmpty) {
+      return ['No Gatemen or Restkeepers assigned to this LC Gate. Tap "Add Gateman" first.'];
+    }
+    if (daysToCheck.isEmpty) {
+      return ['No dates available to publish for this period.'];
+    }
 
     final expectedCodes = <String>[];
     for (final s in _shifts) {
