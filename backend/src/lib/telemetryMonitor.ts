@@ -13,6 +13,8 @@ import {
 } from './thingState';
 
 const TELEMETRY_CURSOR_SETTING_KEY = 'TELEMETRY_MONITOR_LAST_ID';
+export const MIN_VALID_CYCLE_SECONDS = 60;   // 1-minute minimum valid operational gate cycle
+export const FLICKER_MERGE_GAP_SECONDS = 30; // Brief <= 30s CLOSED dips merge back into ongoing OPEN cycle
 let lastProcessedId = 0;
 const lastKnownState = new Map<string, 'OPEN' | 'CLOSED'>();
 let isPolling = false;
@@ -108,6 +110,35 @@ export async function recordGateTelemetryTransition(params: {
       });
 
       if (!existingOpen) {
+        // Flicker-merge: if the gate briefly dipped CLOSED <= 30s ago and returned OPEN, resume the same event
+        const mergeCutoff = new Date(timestamp.getTime() - FLICKER_MERGE_GAP_SECONDS * 1000);
+        const recentClosed = await prisma.lCGateEvent.findFirst({
+          where: {
+            gateId: targetGateId,
+            ...masterWhere,
+            closedAt: { gte: mergeCutoff, lte: timestamp },
+            status: { in: ['CLOSED', 'EXTENDED_DELAY'] },
+          },
+          orderBy: { closedAt: 'desc' },
+        });
+
+        if (recentClosed) {
+          return await prisma.$transaction(async (tx) => {
+            const reopened = await tx.lCGateEvent.update({
+              where: { id: recentClosed.id },
+              data: {
+                closedAt: null,
+                durationSeconds: null,
+                status: 'OPEN',
+                closedBy: null,
+              },
+            });
+            await recordEventChangeInTx(tx, reopened, 'UPDATE');
+            console.log(`🔄 [REPORTS] Merged <=${FLICKER_MERGE_GAP_SECONDS}s dip back into OPEN event #${reopened.id} for Gate #${targetGateId}`);
+            return reopened;
+          });
+        }
+
         return await prisma.$transaction(async (tx) => {
           const newEvent = await tx.lCGateEvent.create({
             data: {
@@ -503,11 +534,62 @@ export async function pollTelemetryTransitions() {
     if (lastProcessedId > startCursor) {
       await persistLastProcessedId(lastProcessedId).catch(() => {});
     }
+
+    // Purge any closed bounce/chatter cycles shorter than 60s once 30s merge window has passed
+    await purgeShortBounceEvents().catch((err) =>
+      console.error('Error purging short bounce events:', err?.message || err)
+    );
   } catch (err: any) {
     console.error('Error in pollTelemetryTransitions:', err?.message || err);
   } finally {
     isPolling = false;
   }
+}
+
+/**
+ * Universal 60s Minimum Cycle Rule:
+ * Deletes automated closed events < MIN_VALID_CYCLE_SECONDS (60s) once FLICKER_MERGE_GAP_SECONDS (30s)
+ * has elapsed without re-opening, writing tombstones + DELETE changelog for full sync integrity.
+ */
+export async function purgeShortBounceEvents(minSeconds = MIN_VALID_CYCLE_SECONDS, graceSeconds = FLICKER_MERGE_GAP_SECONDS) {
+  const closedCutoff = new Date(Date.now() - graceSeconds * 1000);
+  const candidates = await prisma.lCGateEvent.findMany({
+    where: {
+      status: 'CLOSED',
+      durationSeconds: { not: null, lt: minSeconds },
+      closedAt: { not: null, lt: closedCutoff },
+    },
+    take: 200,
+  });
+
+  if (candidates.length === 0) return 0;
+
+  const affectedGates = Array.from(new Set(candidates.map((c) => c.gateId)));
+
+  await prisma.$transaction(async (tx) => {
+    await tx.lCGateEventTombstone.createMany({
+      data: candidates.map((ev) => ({
+        eventId: ev.id,
+        gateId: ev.gateId,
+        openedAt: ev.openedAt,
+      })),
+    });
+
+    for (const ev of candidates) {
+      await recordEventChangeInTx(tx, ev, 'DELETE');
+    }
+
+    await tx.lCGateEvent.deleteMany({
+      where: { id: { in: candidates.map((c) => c.id) } },
+    });
+  });
+
+  for (const gid of affectedGates) {
+    broadcastGateTelemetry(gid).catch(() => {});
+  }
+
+  console.log(`🧹 [REPORTS] Purged ${candidates.length} short sensor-bounce event(s) (<${minSeconds}s) across ${affectedGates.length} gate(s).`);
+  return candidates.length;
 }
 
 /**
