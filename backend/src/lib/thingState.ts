@@ -11,12 +11,51 @@ export type BarrierState = 'OPEN' | 'CLOSED' | null;
 export type GateResolvedStatus = 'OPEN' | 'CLOSED' | 'NO_TELEMETRY' | 'UNCONFIGURED';
 export type GateConnectivityStatus = 'ONLINE' | 'PARTIAL' | 'OFFLINE' | 'UNCONFIGURED';
 
+export interface BarrierSensorComparison {
+  authoritativeState: BarrierState;
+  limitSwitchState: BarrierState;
+  statusState: BarrierState;
+  source: 'LIMIT_SWITCH' | 'STATUS_FALLBACK' | 'NONE';
+  mismatch: boolean;
+}
+
 /**
- * Single authoritative parser for physical barrier state from an AWS IoT payload.
- * Returns null when payload contains only connectivity/health heartbeats (e.g. ONLINE, HEALTHY)
- * or lacks physical boom/limit-switch state.
+ * Extracts physical barrier state from LimitSwitch telemetry fields
+ * (supporting string LimitSwitch OPEN/CLOSED/NOT_CLOSED and boolean LimitSwitchClosed).
  */
-export function parseBarrierStateFromPayload(payload: any): BarrierState {
+export function parseLimitSwitchState(payload: any): BarrierState {
+  if (!payload || typeof payload !== 'object') return null;
+
+  const rawSwitch = payload.LimitSwitch ?? payload.limitSwitch;
+  if (rawSwitch !== undefined && rawSwitch !== null) {
+    if (typeof rawSwitch === 'boolean') {
+      return rawSwitch ? 'CLOSED' : 'OPEN';
+    }
+    const s = String(rawSwitch).trim().toUpperCase();
+    if (s === 'CLOSED') return 'CLOSED';
+    if (s === 'OPEN' || s === 'NOT_CLOSED') return 'OPEN';
+  }
+
+  const rawClosed = payload.LimitSwitchClosed ?? payload.limitSwitchClosed;
+  if (rawClosed !== undefined && rawClosed !== null) {
+    if (typeof rawClosed === 'boolean') {
+      return rawClosed ? 'CLOSED' : 'OPEN';
+    }
+    if (typeof rawClosed === 'number') {
+      return rawClosed !== 0 ? 'CLOSED' : 'OPEN';
+    }
+    const s = String(rawClosed).trim().toUpperCase();
+    if (s === 'TRUE' || s === '1' || s === 'CLOSED') return 'CLOSED';
+    if (s === 'FALSE' || s === '0' || s === 'OPEN' || s === 'NOT_CLOSED') return 'OPEN';
+  }
+
+  return null;
+}
+
+/**
+ * Extracts secondary status state from Status/gateStatus/TiltState telemetry fields.
+ */
+function parseSecondaryStatusState(payload: any): BarrierState {
   if (!payload || typeof payload !== 'object') return null;
 
   const rawStatus = payload.Status ?? payload.status ?? payload.gateStatus;
@@ -26,15 +65,71 @@ export function parseBarrierStateFromPayload(payload: any): BarrierState {
     if (s === 'OPEN' || s === 'NOT_CLOSED') return 'OPEN';
   }
 
-  if (payload.LimitSwitchClosed !== undefined && payload.LimitSwitchClosed !== null) {
-    return Boolean(payload.LimitSwitchClosed) ? 'CLOSED' : 'OPEN';
-  }
-
-  if (payload.limitSwitchClosed !== undefined && payload.limitSwitchClosed !== null) {
-    return Boolean(payload.limitSwitchClosed) ? 'CLOSED' : 'OPEN';
+  const rawTilt = payload.TiltState ?? payload.tiltState;
+  if (rawTilt !== undefined && rawTilt !== null) {
+    const s = String(rawTilt).trim().toUpperCase();
+    if (s === 'CLOSED') return 'CLOSED';
+    if (s === 'OPEN' || s === 'NOT_CLOSED') return 'OPEN';
   }
 
   return null;
+}
+
+/**
+ * Compares LimitSwitch against Status/TiltState and resolves the authoritative state:
+ * LimitSwitch always takes precedence when connected/valid, falling back to Status only
+ * when LimitSwitch is absent or DISCONNECTED.
+ */
+export function resolveBarrierSensorComparison(payload: any): BarrierSensorComparison {
+  if (!payload || typeof payload !== 'object') {
+    return {
+      authoritativeState: null,
+      limitSwitchState: null,
+      statusState: null,
+      source: 'NONE',
+      mismatch: false,
+    };
+  }
+
+  const limitSwitchState = parseLimitSwitchState(payload);
+  const statusState = parseSecondaryStatusState(payload);
+
+  if (limitSwitchState !== null) {
+    return {
+      authoritativeState: limitSwitchState,
+      limitSwitchState,
+      statusState,
+      source: 'LIMIT_SWITCH',
+      mismatch: statusState !== null && statusState !== limitSwitchState,
+    };
+  }
+
+  if (statusState !== null) {
+    return {
+      authoritativeState: statusState,
+      limitSwitchState: null,
+      statusState,
+      source: 'STATUS_FALLBACK',
+      mismatch: false,
+    };
+  }
+
+  return {
+    authoritativeState: null,
+    limitSwitchState: null,
+    statusState: null,
+    source: 'NONE',
+    mismatch: false,
+  };
+}
+
+/**
+ * Single authoritative parser for physical barrier state from an AWS IoT payload.
+ * Prioritizes LimitSwitch over secondary Status/TiltState and returns null when the payload
+ * contains only connectivity/health heartbeats (e.g. ONLINE, HEALTHY).
+ */
+export function parseBarrierStateFromPayload(payload: any): BarrierState {
+  return resolveBarrierSensorComparison(payload).authoritativeState;
 }
 
 /**
@@ -369,14 +464,23 @@ export function normalizeTelemetryPayloadForDisplay<T>(payload: T): T {
  */
 export function normalizeTelemetryRecordForDisplay<
   T extends { status?: any; gateStatus?: any; payload?: any }
->(record: T): T & { resolvedBarrierState: BarrierState } {
+>(record: T): T & {
+  resolvedBarrierState: BarrierState;
+  limitSwitchState: BarrierState;
+  sensorSource: 'LIMIT_SWITCH' | 'STATUS_FALLBACK' | 'NONE';
+  sensorMismatch: boolean;
+} {
   const normalizedPayload = normalizeTelemetryPayloadForDisplay(record.payload);
+  const comparison = resolveBarrierSensorComparison(normalizedPayload);
   return {
     ...record,
     status: normalizeRawStatusValue(record.status),
     ...(record.gateStatus !== undefined ? { gateStatus: normalizeRawStatusValue(record.gateStatus) } : {}),
     payload: normalizedPayload,
-    resolvedBarrierState: parseBarrierStateFromPayload(normalizedPayload),
+    resolvedBarrierState: comparison.authoritativeState,
+    limitSwitchState: comparison.limitSwitchState,
+    sensorSource: comparison.source,
+    sensorMismatch: comparison.mismatch,
   };
 }
 

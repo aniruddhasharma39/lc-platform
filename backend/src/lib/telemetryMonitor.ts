@@ -9,6 +9,7 @@ import {
   isGenuineTelemetryPacket,
   normalizeBarrierStateColumn,
   parseBarrierStateFromPayload,
+  resolveBarrierSensorComparison,
 } from './thingState';
 
 const TELEMETRY_CURSOR_SETTING_KEY = 'TELEMETRY_MONITOR_LAST_ID';
@@ -533,7 +534,11 @@ export async function pollTelemetryTransitions() {
 
         // Transition detected! (e.g., OPEN ➔ CLOSED or CLOSED ➔ OPEN)
         if (prevState !== currentState) {
-          console.log(`⚡ [TELEMETRY MONITOR] State transition detected for "${thingName}": ${prevState || 'INITIAL'} ➔ ${currentState}`);
+          const cmp = resolveBarrierSensorComparison(record.payload);
+          const sourceNote = cmp.mismatch
+            ? ` [LimitSwitch=${cmp.limitSwitchState} overrode Status=${cmp.statusState}]`
+            : ` [Source=${cmp.source}]`;
+          console.log(`⚡ [TELEMETRY MONITOR] State transition detected for "${thingName}": ${prevState || 'INITIAL'} ➔ ${currentState}${sourceNote}`);
 
           // Commit operational event for Reports BEFORE broadcasting WS telemetry & dispatching alerts
           const recordedEvent = await recordGateTelemetryTransition({

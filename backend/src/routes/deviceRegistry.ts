@@ -33,6 +33,7 @@ import {
   normalizeTelemetryPayloadForDisplay,
   normalizeTelemetryRecordForDisplay,
   parseBarrierStateFromPayload,
+  parseLimitSwitchState,
   resolveAuthoritativeBarrierState,
 } from '../lib/thingState';
 // @ts-ignore
@@ -1019,7 +1020,7 @@ router.post(['/telemetry', '/:thingName/telemetry'], requireDeviceIngestSecret, 
     }
 
     const isHealthTopic = String(topic).includes('/health') || payload.action === 'HEALTH_CHECK_RESPONSE' || payload.healthstatus !== undefined;
-    const isHealthResponse = isHealthTopic && (payload.healthstatus !== undefined || payload.action === 'HEALTH_CHECK_RESPONSE' || payload.BoomAngle !== undefined || payload.LimitSwitchClosed !== undefined);
+    const isHealthResponse = isHealthTopic && (payload.healthstatus !== undefined || payload.action === 'HEALTH_CHECK_RESPONSE' || payload.BoomAngle !== undefined || parseLimitSwitchState(payload) !== null);
     const isManifest = isManifestPacket({ topic, payload });
     const isTelemetry = !isHealthResponse && !isManifest && isGenuineTelemetryPacket({ topic, payload });
     const rawTs = raw.timestamp ?? payload.timestamp ?? null;
@@ -1157,7 +1158,10 @@ router.post(['/telemetry', '/:thingName/telemetry'], requireDeviceIngestSecret, 
             mcuTempC: payload.McuTempC !== undefined && payload.McuTempC !== null ? parseFloat(payload.McuTempC) : null,
             signalStrength: payload.SignalStrength !== undefined && payload.SignalStrength !== null ? parseInt(payload.SignalStrength) : null,
             networkType: payload.NetworkType || payload.networkType || null,
-            limitSwitchClosed: payload.LimitSwitchClosed !== undefined && payload.LimitSwitchClosed !== null ? Boolean(payload.LimitSwitchClosed) : null,
+            limitSwitchClosed: (() => {
+              const ls = parseLimitSwitchState(payload);
+              return ls === 'CLOSED' ? true : ls === 'OPEN' ? false : null;
+            })(),
             hallClosed: payload.HallClosed !== undefined && payload.HallClosed !== null ? Boolean(payload.HallClosed) : null,
             batteryVoltage: payload.BatteryVoltage !== undefined && payload.BatteryVoltage !== null ? parseFloat(payload.BatteryVoltage) : null,
             batteryPercentage: payload.BatteryPercentage !== undefined && payload.BatteryPercentage !== null ? parseInt(payload.BatteryPercentage) : null,
