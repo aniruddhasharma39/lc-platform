@@ -123,6 +123,9 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     final role = widget.user['role'];
     final roleStr = (role is Map ? (role['name'] ?? '') : (role ?? '')).toString().toLowerCase();
     _isDeveloper = roleStr == 'developer' ||
+        roleStr == 'admin' ||
+        roleStr == 'administrator' ||
+        roleStr == 'system admin' ||
         widget.user['roleId'] == 1 ||
         widget.user['id'] == 1;
     if (!_isDeveloper && _reportType == 'device_mapping') {
