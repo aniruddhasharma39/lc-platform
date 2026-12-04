@@ -72,8 +72,9 @@ async function notifyRosterPublishedPush(params: {
   for (const gid of Array.from(new Set(gateIds.filter((id) => id > 0)))) {
     try {
       const resolved = await resolveGateAlertRecipients(gid, prisma);
-      for (const u of resolved?.matchedUsers || []) {
-        if (u?.id > 0) recipientSet.add(u.id);
+      for (const entry of resolved?.matchedUsers || []) {
+        const uid = entry?.user?.id ?? (entry as any)?.id;
+        if (uid && uid > 0) recipientSet.add(uid);
       }
       for (const pr of resolved?.pushRecipients || []) {
         if (pr?.userId > 0) recipientSet.add(pr.userId);
