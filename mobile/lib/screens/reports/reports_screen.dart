@@ -1500,11 +1500,17 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                                 const SizedBox(height: 4),
                                 Text('Selected: ${_selectedGateIds.length} LC Gate${_selectedGateIds.length == 1 ? "" : "s"}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
                                 Text(
-                                  selectedCategory == 'duration'
-                                      ? 'Scope: Analytical cycle audit & daily KPIs'
-                                      : (selectedCategory == 'attendance'
-                                          ? 'Scope: Staff shift muster & biometric sign-in log'
-                                          : 'Events in range: ${_records.length}'),
+                                  selectedCategory == 'count'
+                                      ? 'Scope: Gate opening/closing counts & daily summary'
+                                      : selectedCategory == 'duration'
+                                          ? 'Scope: Analytical cycle audit & daily KPIs'
+                                          : selectedCategory == 'attendance'
+                                              ? 'Scope: Staff attendance register & exceptions'
+                                              : selectedCategory == 'holistic'
+                                                  ? 'Scope: Executive hierarchy & gate performance summary'
+                                                  : selectedCategory == 'device_mapping'
+                                                      ? 'Scope: LC Gate & IoT device hardware mapping'
+                                                      : 'Events in range: ${_records.length}',
                                   style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                                 ),
                               ],
@@ -2030,7 +2036,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       },
       {
         'key': 'attendance',
-        'label': 'Staff Attendance (Muster & Exceptions)',
+        'label': 'Staff Attendance',
         'short': 'Attendance',
         'icon': Icons.badge_outlined,
         'color': const Color(0xFF0284C7),
@@ -2421,7 +2427,8 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
   Widget _buildGateCycleSection(dynamic gr) {
     final gate = (gr['gate'] as Map<String, dynamic>?) ?? {};
     final kpis = (gr['kpis'] as Map<String, dynamic>?) ?? {};
-    final days = (gr['dailyBreakdown'] as List?) ?? [];
+    final rawDays = (gr['dailyBreakdown'] as List?) ?? [];
+    final days = rawDays.where((d) => ((d['completedCycles'] ?? 0) as num) > 0).toList();
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -3665,21 +3672,10 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     child: const Icon(Icons.badge_outlined, color: Color(0xFF0284C7), size: 20),
                   ),
                   const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Staff Attendance Center',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF0F172A)),
-                        ),
-                        Text(
-                          _attendanceSubView == 'muster'
-                              ? 'Viewing Staff Attendance Register (check-in/out & hours)'
-                              : 'Viewing Safety Exceptions (late arrivals, missing check-outs & hazards)',
-                          style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                        ),
-                      ],
+                  const Expanded(
+                    child: Text(
+                      'Staff Attendance',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5, color: Color(0xFF0F172A)),
                     ),
                   ),
                 ],
@@ -3878,7 +3874,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFF0284C7)),
               SizedBox(height: 14),
               Text(
-                'Compiling Shift Attendance Muster & Geofence Logs...',
+                'Loading Staff Attendance...',
                 style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
               ),
             ],
@@ -3931,35 +3927,6 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0284C7).withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(Icons.badge_outlined, color: Color(0xFF0284C7), size: 22),
-                  ),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Staff Attendance Register',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5, color: Color(0xFF0F172A)),
-                        ),
-                        Text(
-                          'Biometric check-in/out telemetry, geofence audit & net duty duration',
-                          style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
               // KPI Strip (2 clean responsive rows to prevent awkward word breaks like "Complete d")
               Column(
                 children: [
@@ -4043,21 +4010,25 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
           children: [
             Expanded(
               child: Container(
-                height: 40,
+                height: 44,
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: Colors.grey.shade300),
                 ),
                 child: TextField(
                   controller: _attendanceSearchCtrl,
+                  textAlignVertical: TextAlignVertical.center,
+                  style: const TextStyle(fontSize: 13, color: Color(0xFF0F172A)),
                   decoration: InputDecoration(
-                    hintText: 'Search staff name, LC gate, emp ID...',
-                    hintStyle: TextStyle(fontSize: 11.5, color: Colors.grey.shade500),
-                    prefixIcon: const Icon(Icons.search, size: 18),
+                    isDense: true,
+                    hintText: 'Search staff, gate, ID...',
+                    hintStyle: TextStyle(fontSize: 12.5, color: Colors.grey.shade500),
+                    prefixIcon: Icon(Icons.search, size: 19, color: Colors.grey.shade600),
+                    prefixIconConstraints: const BoxConstraints(minWidth: 38, minHeight: 44),
                     suffixIcon: _attendanceSearchQuery.isNotEmpty
                         ? IconButton(
-                            icon: const Icon(Icons.clear, size: 16),
+                            icon: const Icon(Icons.clear, size: 17),
                             onPressed: () {
                               _attendanceSearchCtrl.clear();
                               setState(() => _attendanceSearchQuery = '');
@@ -4065,7 +4036,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                           )
                         : null,
                     border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
                   ),
                   onChanged: (val) => setState(() => _attendanceSearchQuery = val),
                 ),
@@ -4073,21 +4044,21 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
             ),
             const SizedBox(width: 8),
             Container(
-              height: 40,
+              height: 44,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: Colors.grey.shade300),
               ),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
                   value: _attendanceStatusFilter,
                   items: const [
-                    DropdownMenuItem(value: 'ALL', child: Text('All Status', style: TextStyle(fontSize: 12))),
-                    DropdownMenuItem(value: 'COMPLETED', child: Text('Completed', style: TextStyle(fontSize: 12))),
-                    DropdownMenuItem(value: 'ON_DUTY', child: Text('On Duty', style: TextStyle(fontSize: 12))),
-                    DropdownMenuItem(value: 'LATE', child: Text('Late', style: TextStyle(fontSize: 12))),
+                    DropdownMenuItem(value: 'ALL', child: Text('All Status', style: TextStyle(fontSize: 12.5))),
+                    DropdownMenuItem(value: 'COMPLETED', child: Text('Completed', style: TextStyle(fontSize: 12.5))),
+                    DropdownMenuItem(value: 'ON_DUTY', child: Text('On Duty', style: TextStyle(fontSize: 12.5))),
+                    DropdownMenuItem(value: 'LATE', child: Text('Late', style: TextStyle(fontSize: 12.5))),
                   ],
                   onChanged: (val) {
                     if (val != null) setState(() => _attendanceStatusFilter = val);

@@ -319,7 +319,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
       }
 
       if (mounted && isManual) {
-        AppFeedback.showSuccess(context, 'LC Gates directory refreshed.');
+        AppFeedback.showSuccess(context, 'LC Gates refreshed.');
       }
     } catch (e) {
       debugPrint('[LCGates] Data fetch error: $e');
@@ -870,7 +870,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                   children: [
                     CircularProgressIndicator(color: AppColors.primary),
                     SizedBox(height: 16),
-                    Text('Loading LC Gates directory...', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
+                    Text('Loading LC Gates...', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
                   ],
                 ),
               )

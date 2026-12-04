@@ -816,81 +816,15 @@ export async function checkAndDispatchGateStateEmailAlert_Disabled(options: Gate
  * P1 (CRITICAL) — Device Offline Email Alert.
  * Sent STRICTLY to System Admin (Developer role / user id 1) ONLY when hardware goes OFFLINE (> 65m).
  */
-export async function dispatchDeviceOfflineAdminEmails(devices: Array<{
+export async function dispatchDeviceOfflineAdminEmails(_devices: Array<{
   id: number;
   thingName: string;
   lastSeenAt?: Date | null;
   gate?: { lcNumber: string; locationName?: string | null; zone?: string | null; division?: string | null } | null;
   master?: { serialNumber?: string | null } | null;
 }>) {
-  if (!devices || devices.length === 0) return { dispatched: 0 };
-
-  const adminUsers = await prisma.user.findMany({
-    where: {
-      status: 'APPROVED',
-      OR: [{ roleId: 1 }, { role: { name: 'Developer' } }],
-    },
-    select: { id: true, fullName: true, email: true },
-  });
-
-  const validAdmins = adminUsers.filter((u) => isValidEmail(u.email || ''));
-  if (validAdmins.length === 0) {
-    console.warn('⚠️ [OFFLINE ADMIN ALERT] No approved Developer / System Admin with valid email found.');
-    return { dispatched: 0 };
-  }
-
-  let sentCount = 0;
-  const nowStr = formatIstDateTime(new Date());
-
-  for (const dev of devices) {
-    const unitLabel = dev.master?.serialNumber || dev.thingName;
-    const gateLabel = dev.gate?.lcNumber ? `Gate ${dev.gate.lcNumber}${dev.gate.locationName ? ` (${dev.gate.locationName})` : ''}` : 'Unassigned Gate';
-    const lastSeenStr = dev.lastSeenAt ? formatIstDateTime(new Date(dev.lastSeenAt)) + ' IST' : 'Never reported';
-    const subject = `🔴 [CRITICAL - HARDWARE OFFLINE] ${unitLabel} at ${dev.gate?.lcNumber || 'Inventory'} (> 65m silent)`;
-
-    const htmlContent = `
-      <!DOCTYPE html>
-      <html>
-      <body style="margin: 0; padding: 20px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background-color: #f1f5f9;">
-        <div style="max-width: 580px; margin: 0 auto; background: #ffffff; border: 1px solid #fecaca; border-radius: 12px; overflow: hidden;">
-          <div style="background-color: #991b1b; padding: 20px 24px; color: #ffffff;">
-            <div style="font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; opacity: 0.9;">P1 CRITICAL • SYSTEM ADMIN ONLY</div>
-            <h1 style="margin: 6px 0 0; font-size: 19px; font-weight: 700;">Hardware Offline Alert (&gt; 65 Minutes)</h1>
-          </div>
-          <div style="padding: 24px; color: #1e293b;">
-            <p style="margin: 0 0 16px; font-size: 14px; color: #475569;">
-              Master Controller / AWS IoT Thing <strong>${escapeHtml(unitLabel)}</strong> stopped reporting telemetry for over 65 minutes and is now marked <strong>OFFLINE</strong>.
-            </p>
-            <table style="width: 100%; border-collapse: collapse; font-size: 13px; background: #fef2f2; border-radius: 8px; overflow: hidden;">
-              <tr><td style="padding: 9px 12px; color: #7f1d1d; font-weight: 600; width: 42%;">Hardware Unit:</td><td style="padding: 9px 12px; font-weight: 700; color: #0f172a;">${escapeHtml(unitLabel)} (${escapeHtml(dev.thingName)})</td></tr>
-              <tr><td style="padding: 9px 12px; color: #7f1d1d; font-weight: 600;">LC Gate:</td><td style="padding: 9px 12px; font-weight: 700; color: #0f172a;">${escapeHtml(gateLabel)}</td></tr>
-              <tr><td style="padding: 9px 12px; color: #7f1d1d; font-weight: 600;">Last Packet (IST):</td><td style="padding: 9px 12px; color: #0f172a;">${escapeHtml(lastSeenStr)}</td></tr>
-              <tr><td style="padding: 9px 12px; color: #7f1d1d; font-weight: 600;">Detected At (IST):</td><td style="padding: 9px 12px; color: #0f172a;">${escapeHtml(nowStr)} IST</td></tr>
-            </table>
-          </div>
-          <div style="background: #f8fafc; padding: 14px 24px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 11px; color: #64748b;">
-            Indian Railways Level Crossing Safety Platform — Automated System Admin Alert
-          </div>
-        </div>
-      </body>
-      </html>
-    `;
-
-    const textContent = `CRITICAL ALERT (System Admin Only): Hardware ${unitLabel} (${dev.thingName}) at ${gateLabel} went OFFLINE (>65m silent). Last packet: ${lastSeenStr}.`;
-
-    for (const admin of validAdmins) {
-      const res = await sendEmail({
-        toEmail: admin.email,
-        toName: admin.fullName || 'System Admin',
-        subject,
-        textContent,
-        htmlContent,
-      });
-      if (res.success) sentCount++;
-    }
-  }
-
-  return { dispatched: sentCount };
+  // Disabled per admin request: no offline email alerts
+  return { dispatched: 0 };
 }
 
 /**
@@ -985,92 +919,7 @@ export interface DutyRosterEmailParams {
   rcStatusText?: string;
 }
 
-export async function sendDutyRosterEmail(params: DutyRosterEmailParams): Promise<SendEmailResult> {
-  const subject = `[DUTY ROSTER] Assigned to ${params.gateNumber} (${params.shiftName}) on ${params.date}`;
-  const textContent = `Dear ${params.recipientName}, you are assigned for duty at ${params.gateNumber} (${params.stationName}) for ${params.shiftName} (${params.startTime} - ${params.endTime}) on ${params.date}. Please report on time.`;
-  const htmlContent = `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    body { font-family: 'Segoe UI', Arial, sans-serif; background-color: #f8fafc; color: #1e293b; margin: 0; padding: 20px; }
-    .card { background-color: #ffffff; max-width: 600px; margin: 0 auto; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); }
-    .header { background: linear-gradient(135deg, #0b3c7a 0%, #0e9aa7 100%); color: #ffffff; padding: 24px; text-align: center; }
-    .header h1 { margin: 0; font-size: 20px; letter-spacing: 0.5px; }
-    .header p { margin: 6px 0 0; font-size: 13px; opacity: 0.9; }
-    .content { padding: 24px; }
-    .greeting { font-size: 15px; font-weight: 600; margin-bottom: 16px; color: #0f172a; }
-    .details-box { background-color: #f1f5f9; border-radius: 8px; padding: 16px; margin: 16px 0; border-left: 4px solid #0b3c7a; }
-    .detail-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #e2e8f0; font-size: 13.5px; }
-    .detail-row:last-child { border-bottom: none; }
-    .detail-label { color: #64748b; font-weight: 600; }
-    .detail-value { color: #0f172a; font-weight: bold; }
-    .shift-highlight { background-color: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 12px; border-radius: 8px; text-align: center; font-size: 15px; font-weight: bold; margin: 16px 0; }
-    .footer { background-color: #f8fafc; padding: 16px 24px; font-size: 11.5px; color: #94a3b8; text-align: center; border-top: 1px solid #e2e8f0; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="header">
-      <h1>INDIAN RAILWAYS LC MONITORING</h1>
-      <p>Official Gate Duty Roster Notification</p>
-    </div>
-    <div class="content">
-      <div class="greeting">Dear ${params.recipientName},</div>
-      <p style="font-size: 13.5px; line-height: 1.5; color: #334155;">
-        You have been allocated for duty by the Restkeeper for the following Level Crossing shift. Please review your duty details below and ensure timely reporting.
-      </p>
-      
-      <div class="shift-highlight">
-        🚦 ${params.gateNumber} &bull; ${params.shiftName} (${params.startTime} - ${params.endTime})
-      </div>
-
-      <div class="details-box">
-        <div class="detail-row">
-          <span class="detail-label">Duty Date:</span>
-          <span class="detail-value">${params.date}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Level Crossing:</span>
-          <span class="detail-value">${params.gateNumber}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Station Jurisdiction:</span>
-          <span class="detail-value">${params.stationName}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Shift Name:</span>
-          <span class="detail-value">${params.shiftName}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Shift Hours:</span>
-          <span class="detail-value">${params.startTime} to ${params.endTime}</span>
-        </div>
-        ${params.restkeeperName ? `
-        <div class="detail-row">
-          <span class="detail-label">Rostered By:</span>
-          <span class="detail-value">${params.restkeeperName} (Restkeeper)</span>
-        </div>` : ''}
-      </div>
-
-      <p style="font-size: 12.5px; color: #64748b; margin-top: 16px; line-height: 1.4;">
-        ⚠️ <strong>Safety Notice:</strong> Ensure full exchange of Private Numbers (PN) with the Station Master. Verify boom clearance, warning bell audio, and road signals at shift commencement.
-      </p>
-    </div>
-    <div class="footer">
-      Automated dispatch from Indian Railways LC Platform &bull; Do not reply to this email.
-    </div>
-  </div>
-</body>
-</html>
-  `;
-
-  return sendEmail({
-    toEmail: params.toEmail,
-    toName: params.recipientName,
-    subject,
-    textContent,
-    htmlContent,
-  });
+export async function sendDutyRosterEmail(_params: DutyRosterEmailParams): Promise<SendEmailResult> {
+  // Disabled per admin request: no duty roster email alerts
+  return { success: false, error: 'Duty roster emails are disabled' };
 }

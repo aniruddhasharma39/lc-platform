@@ -208,8 +208,8 @@ async function buildUserNotifications(
         }
       }
 
-      // B. Gate Opened Confirmation (Live OPEN gates only — normal CLOSED cycles omitted per specification)
-      if (ev.status === 'OPEN' && !ev.closedAt) {
+      // B. Gate Opened Confirmation (Live OPEN gates >= 90s / 1.5 min only — matches Reports & Push threshold)
+      if (ev.status === 'OPEN' && !ev.closedAt && (nowMs - new Date(ev.openedAt).getTime()) >= 90000) {
         const openId = `op_open_${ev.id}`;
         if (!dismissedSet.has(openId) && !readSet.has(openId)) {
           const timeStr = formatNotificationIstTime(ev.openedAt);

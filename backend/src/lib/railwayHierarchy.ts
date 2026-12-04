@@ -1061,14 +1061,14 @@ export async function resolveGateAlertRecipients(
       (u.stationId && gate.stationId && u.stationId === gate.stationId) ||
       (Array.isArray(u.assignedGates) && u.assignedGates.some((ag: any) => ag.gateId === gate.id));
 
-    // Both Push Notification and SMS are strictly restricted to Station Masters overseeing this gate's station.
-    // All other roles (GM, PCE, Sr. DEN, DEN, ADEN, Sr. DOM, DOM, ADOM, PWI, Gatemen, Devs) use In-App Notifications only.
+    // SMS remains strictly restricted to Station Masters overseeing this gate's station.
+    // FCM Push is sent to all APPROVED users matching this gate's jurisdiction (Gatemen, PWI, CPWI, SM, ADEN, Sr. DEN, Admin).
     const isEligibleForStationMasterAlerts = isStationMaster && isGateUnderStation;
 
     // -------------------------------------------------------------------------
-    // Channel 1: FCM Push Notification (STRICTLY Station Master of this Gate's Station)
+    // Channel 1: FCM Push Notification (All APPROVED users matched to this Gate)
     // -------------------------------------------------------------------------
-    if (isEligibleForStationMasterAlerts && u.fcmToken && typeof u.fcmToken === 'string' && u.fcmToken.trim().length > 10) {
+    if (u.fcmToken && typeof u.fcmToken === 'string' && u.fcmToken.trim().length > 10) {
       const cleanToken = u.fcmToken.trim();
       if (!pushRecipientsMap.has(cleanToken)) {
         pushRecipientsMap.set(cleanToken, {

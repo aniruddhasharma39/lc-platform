@@ -1,6 +1,5 @@
 import { prisma } from './prisma';
 import { checkAndDispatchGateStateAlert } from './gateAlertSms';
-import { dispatchDeviceOfflineAdminEmails } from './emailService';
 import { broadcastDeviceTelemetryUpdate, broadcastGateTelemetry } from './telemetryWs';
 import { bumpReportRevisionInTx, recordEventChangeInTx } from './reportRevisionManager';
 import { bumpDirectoryRevision } from './revisionManager';
@@ -486,8 +485,21 @@ export async function pollTelemetryTransitions() {
         if (prevState !== currentState) {
           console.log(`⚡ [TELEMETRY MONITOR] State transition detected for "${thingName}": ${prevState || 'INITIAL'} ➔ ${currentState}`);
 
+          // Commit operational event for Reports BEFORE broadcasting WS telemetry & dispatching alerts
+          const recordedEvent = await recordGateTelemetryTransition({
+            gateId: device?.gateId,
+            masterId: device?.masterId,
+            masterSerial: device?.master?.serialNumber || null,
+            thingName,
+            newState: currentState,
+            timestamp: packetTime,
+          }).catch(err => {
+            console.error('Error recording telemetry event for reports:', err);
+            return null;
+          });
+
           if (prevState && currentState === 'OPEN') {
-            // Trigger SMS/Email alert asynchronously only when gate transitions to OPEN (normal CLOSED alerts disabled)
+            // Trigger SMS/Push alert asynchronously only when gate transitions to OPEN (deduplicated by eventId)
             checkAndDispatchGateStateAlert({
               deviceId: device?.id,
               gateId: device?.gateId,
@@ -497,18 +509,9 @@ export async function pollTelemetryTransitions() {
               serialNumber: device?.serialNumber || thingName,
               newState: currentState,
               timestamp: packetTime,
+              eventId: recordedEvent?.id ?? null,
             }).catch(err => console.error('Error dispatching alert from telemetry monitor:', err));
           }
-
-          // Commit operational event for Reports BEFORE broadcasting WS telemetry
-          await recordGateTelemetryTransition({
-            gateId: device?.gateId,
-            masterId: device?.masterId,
-            masterSerial: device?.master?.serialNumber || null,
-            thingName,
-            newState: currentState,
-            timestamp: packetTime,
-          }).catch(err => console.error('Error recording telemetry event for reports:', err));
 
           if (device?.gateId) {
             broadcastGateTelemetry(device.gateId).catch(console.warn);
@@ -633,9 +636,6 @@ export async function checkAndMarkOfflineDevices() {
       console.log(`📡 [DEVICE STATUS WORKER] Marked ${result.count} devices as connectivityStatus=OFFLINE (no packet for > 65 minutes).`);
       await bumpDirectoryRevision([], true);
       clusterCacheManager.clear();
-      dispatchDeviceOfflineAdminEmails(candidates).catch((err) =>
-        console.error('Error dispatching offline Admin email alerts:', err)
-      );
     }
   } catch (err: any) {
     console.error('[DEVICE STATUS WORKER ERROR] Failed to sweep offline devices:', err?.message || err);

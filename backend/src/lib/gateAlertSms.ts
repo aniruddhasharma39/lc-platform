@@ -199,18 +199,23 @@ export interface GateStateAlertOptions {
   serialNumber?: string | null;
   newState: 'OPEN' | 'CLOSED';
   timestamp?: Date;
+  eventId?: number | null;
 }
 
-// Anti-flapping alert debounce: prevents duplicate alerts when hardware sensor chatters/bounces rapidly
+// Anti-flapping alert debounce & 90s cycle confirmation (matches MIN_VALID_CYCLE_SECONDS = 90 in telemetryMonitor.ts)
 const lastDispatchedAlertTimes = new Map<string, number>();
-const GATE_ALERT_COOLDOWN_MS = 30000; // 30 seconds debounce per gate
+const lastAlertedEventIds = new Map<number, number>();
+const pendingAlertTimers = new Map<number, NodeJS.Timeout>();
+const pendingAlertEventIds = new Map<number, number>();
+const GATE_ALERT_COOLDOWN_MS = 90000; // 90 seconds fallback cooldown per gate
+const MIN_ALERT_CONFIRMATION_MS = 90000; // 1.5-minute (90s) confirmation before alerting on telemetry OPEN
 
 /**
  * Checks authorized recipients mapped to this gate/device.
  * Strictly dispatches alerts only when the device is assigned to an LC Gate.
  */
 export async function checkAndDispatchGateStateAlert(options: GateStateAlertOptions) {
-  const { deviceId, gateId, masterId, masterSerial, thingName, serialNumber, newState, timestamp = new Date() } = options;
+  const { deviceId, gateId, masterId, masterSerial, thingName, serialNumber, newState, timestamp = new Date(), eventId } = options;
 
   // Normal CLOSED alerts are disabled (only OPEN & Extended alerts are dispatched)
   if (newState !== 'OPEN') {
@@ -259,7 +264,99 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
   const isMultiMaster = gate.masters.length > 1;
   const effectiveGateId = gate.id;
 
-  // 1b. Check debounce cooldown to prevent spamming notifications during sensor chatter/bounce
+  // 1b. Event-based 90s cycle confirmation (matches Reports MIN_VALID_CYCLE_SECONDS = 90)
+  if (eventId) {
+    if (lastAlertedEventIds.get(effectiveGateId) === eventId) {
+      console.log(`⏱️ [GATE STATE ALERT] Suppressing duplicate alert for Gate #${effectiveGateId} (${newState}) — same Event #${eventId} after brief sensor dip.`);
+      return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'SAME_EVENT_FLAP_SUPPRESSED', emailResults: [] };
+    }
+    if (pendingAlertEventIds.get(effectiveGateId) === eventId) {
+      console.log(`⏳ [GATE STATE ALERT] 90s confirmation already pending for Gate #${effectiveGateId} (Event #${eventId}); ignoring sensor dip.`);
+      return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'CONFIRMATION_PENDING', emailResults: [] };
+    }
+
+    const existingTimer = pendingAlertTimers.get(effectiveGateId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      pendingAlertTimers.delete(effectiveGateId);
+    }
+
+    pendingAlertEventIds.set(effectiveGateId, eventId);
+    console.log(`⏳ [GATE STATE ALERT] Scheduling 90s cycle confirmation for Gate #${effectiveGateId} (${gate.lcNumber}, Event #${eventId})...`);
+
+    const timer = setTimeout(async () => {
+      pendingAlertTimers.delete(effectiveGateId);
+      pendingAlertEventIds.delete(effectiveGateId);
+      try {
+        const ev = await prisma.lCGateEvent.findUnique({
+          where: { id: eventId },
+          select: { id: true, status: true, closedAt: true },
+        });
+        if (!ev || ev.status !== 'OPEN' || ev.closedAt !== null) {
+          console.log(`⏱️ [GATE STATE ALERT] Cancelled alert for Gate #${effectiveGateId} (Event #${eventId}) — closed before 90s minimum cycle threshold.`);
+          return;
+        }
+        await dispatchConfirmedGateAlert({
+          options,
+          gate,
+          effectiveGateId,
+          resolvedMasterId,
+          resolvedMasterSerial,
+          isMultiMaster,
+          newState,
+          timestamp,
+          eventId,
+        });
+      } catch (err: any) {
+        console.error(`❌ [GATE STATE ALERT] Error in 90s confirmation timer for Gate #${effectiveGateId}:`, err?.message || err);
+      }
+    }, MIN_ALERT_CONFIRMATION_MS);
+
+    pendingAlertTimers.set(effectiveGateId, timer);
+    return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'CONFIRMATION_SCHEDULED', emailResults: [] };
+  }
+
+  return await dispatchConfirmedGateAlert({
+    options,
+    gate,
+    effectiveGateId,
+    resolvedMasterId,
+    resolvedMasterSerial,
+    isMultiMaster,
+    newState,
+    timestamp,
+    eventId: null,
+  });
+}
+
+async function dispatchConfirmedGateAlert(params: {
+  options: GateStateAlertOptions;
+  gate: { id: number; lcNumber: string };
+  effectiveGateId: number;
+  resolvedMasterId: number | null;
+  resolvedMasterSerial: string | null;
+  isMultiMaster: boolean;
+  newState: 'OPEN' | 'CLOSED';
+  timestamp: Date;
+  eventId: number | null;
+}) {
+  const {
+    options,
+    gate,
+    effectiveGateId,
+    resolvedMasterId,
+    resolvedMasterSerial,
+    isMultiMaster,
+    newState,
+    timestamp,
+    eventId,
+  } = params;
+
+  if (eventId && lastAlertedEventIds.get(effectiveGateId) === eventId) {
+    console.log(`⏱️ [GATE STATE ALERT] Suppressing duplicate alert for Gate #${effectiveGateId} (${newState}) — same Event #${eventId}.`);
+    return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'SAME_EVENT_FLAP_SUPPRESSED', emailResults: [] };
+  }
+
   const cooldownKey = `${effectiveGateId}_${newState}`;
   const now = Date.now();
   const lastDispatched = lastDispatchedAlertTimes.get(cooldownKey) || 0;
@@ -269,6 +366,9 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
     return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'DEBOUNCE_COOLDOWN', emailResults: [] };
   }
   lastDispatchedAlertTimes.set(cooldownKey, now);
+  if (eventId) {
+    lastAlertedEventIds.set(effectiveGateId, eventId);
+  }
   // Use Master Serial (e.g. LC-47-01) when multiple masters exist on a single gate so DLT variable identifies which unit moved
   const smsIdentifier = (isMultiMaster && resolvedMasterSerial) ? resolvedMasterSerial : gate.lcNumber;
   const effectiveLcNumber = gate.lcNumber;
@@ -284,22 +384,29 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
   let dispatchedPushCount = 0;
   if (pushRecipients.length > 0) {
     console.log(`📱 [GATE STATE ALERT] Dispatching FCM Push Notifications to ${pushRecipients.length} authorized device(s)...`);
-    for (const pr of pushRecipients) {
-      sendDirectPush(pr.fcmToken, {
-        title: `🚨 LC Gate ${smsIdentifier} ${newState}`,
-        body: `Level Crossing ${smsIdentifier} status changed to ${newState} at ${dateTimeStr}. Automated safety alert.`,
-        data: {
-          gateId: String(effectiveGateId),
-          lcNumber: String(smsIdentifier),
-          status: String(newState),
-          type: 'GATE_STATE_ALERT'
-        }
-      }, pr.userId).then(ok => {
-        if (ok) dispatchedPushCount++;
-      }).catch(err => {
-        console.warn(`[GATE STATE ALERT] FCM push failed for user ${pr.userId} (${pr.fullName}):`, err?.message || err);
-      });
-    }
+    const pushResults = await Promise.allSettled(
+      pushRecipients.map((pr) =>
+        sendDirectPush(pr.fcmToken, {
+          title: `🚨 LC Gate ${smsIdentifier} ${newState}`,
+          body: `Level Crossing ${smsIdentifier} status changed to ${newState} at ${dateTimeStr}. Automated safety alert.`,
+          data: {
+            gateId: String(effectiveGateId),
+            lcNumber: String(smsIdentifier),
+            status: String(newState),
+            type: 'GATE_STATE_ALERT'
+          }
+        }, pr.userId).then((ok) => {
+          if (!ok) {
+            console.warn(`[GATE STATE ALERT] FCM push returned false for user ${pr.userId} (${pr.fullName})`);
+          }
+          return ok;
+        })
+      )
+    );
+    dispatchedPushCount = pushResults.filter(
+      (r) => r.status === 'fulfilled' && r.value === true
+    ).length;
+    console.log(`📱 [GATE STATE ALERT] FCM Push delivered: ${dispatchedPushCount}/${pushRecipients.length}`);
   }
 
   const enrichedEmailOptions: GateEmailAlertOptions = {
