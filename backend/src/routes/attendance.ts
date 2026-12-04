@@ -99,12 +99,6 @@ router.get('/enrollment-status', authenticate, async (req: AuthRequest, res: Res
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (!user.isFaceEnrolled) {
-      return res.status(400).json({
-        error: 'Face registration required before using manual fallback. Please register your face first.',
-      });
-    }
-
     return res.json({
       success: true,
       isFaceEnrolled: user.isFaceEnrolled,
@@ -155,9 +149,10 @@ router.post('/enroll-face', authenticate, upload.single('image'), async (req: Au
     await ensureCollectionExists();
 
     // 2. Index Face in Amazon Rekognition
+    const staffIdentifier = user.employeeId?.trim() || `uid_${user.id}`;
     const indexResult = await indexStaffFace({
       imageBytes: imageBuffer,
-      employeeId: user.employeeId,
+      employeeId: staffIdentifier,
     });
 
     if (!indexResult.success || !indexResult.faceId) {
@@ -232,12 +227,6 @@ router.get('/active-duty', authenticate, async (req: AuthRequest, res: Response)
 
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
-    }
-
-    if (!user.isFaceEnrolled) {
-      return res.status(400).json({
-        error: 'Face registration required before using manual fallback. Please register your face first.',
-      });
     }
 
     // Find active duty roster for today (Dynamic 2-Tier Fallback: Specific Date Override -> Permanent Master Cycle)
@@ -649,12 +638,6 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (!user.isFaceEnrolled) {
-      return res.status(400).json({
-        error: 'Face registration required before using manual fallback. Please register your face first.',
-      });
-    }
-
     if (!user.isFaceEnrolled || !user.faceId) {
       return res.status(403).json({
         error: 'Mandatory Facial Biometric Registration required before marking shift attendance.',
@@ -774,7 +757,8 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
     });
 
     // Expected ExternalImageId format: emp_{employeeId}
-    const expectedExternalId = `emp_${user.employeeId}`.replace(/[^a-zA-Z0-9_.\-:]/g, '_');
+    const staffIdentifier = user.employeeId?.trim() || `uid_${user.id}`;
+    const expectedExternalId = `emp_${staffIdentifier}`.replace(/[^a-zA-Z0-9_.\-:]/g, '_');
 
     if (searchRes.success) {
       const isMatchedToThisUser =
@@ -789,7 +773,7 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
       } else {
         // PROXY DETECTED: The camera captured a face that belongs to ANOTHER employee in the database!
         console.warn(`[Proxy Detection] Logged in as ${user.employeeId} (${user.fullName}), but live face matched another staff member: ${searchRes.externalImageId} (${searchRes.matchedFaceId})!`);
-        return res.status(401).json({
+        return res.status(422).json({
           success: false,
           code: 'PROXY_FACE_DETECTED',
           error: 'Biometric verification failed: Face does not match your registered profile. Please look directly into the camera with clear lighting and try again.',
@@ -828,7 +812,7 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
     }
 
     if (!faceMatched) {
-      return res.status(401).json({
+      return res.status(422).json({
         success: false,
         code: 'FACE_NOT_MATCHED',
         similarityScore: Math.round(similarityScore),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import '../../config.dart';
+import '../../services/api_client.dart';
 import 'live_face_camera_screen.dart';
 
 class FaceEnrollmentScreen extends StatefulWidget {
@@ -43,9 +44,9 @@ class _FaceEnrollmentScreenState extends State<FaceEnrollmentScreen> {
   Future<void> _fetchEnrollmentStatus() async {
     setState(() => _isCheckingStatus = true);
     try {
-      final res = await http.get(
-        Uri.parse('$baseUrl/attendance/enrollment-status'),
-        headers: {'Authorization': 'Bearer ${widget.token}'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/attendance/enrollment-status',
+        fallbackToken: widget.token,
       );
 
       if (res.statusCode == 200) {
