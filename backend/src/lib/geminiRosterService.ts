@@ -776,8 +776,15 @@ export async function reconcileRosterExtraction(
     const rawDateText = String(raw.dateRange?.rawDateText || '').toLowerCase();
     const explicitMonthInImage = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\b/.test(rawDateText);
     const hasSelectedWeekDate = Boolean(options.weekStartDate && /^\d{4}-\d{2}-\d{2}$/.test(options.weekStartDate));
-    const selectedYear = hasSelectedWeekDate ? parseInt(options.weekStartDate!.slice(0, 4), 10) : now.getUTCFullYear();
-    const selectedMonth = hasSelectedWeekDate ? parseInt(options.weekStartDate!.slice(5, 7), 10) : (now.getUTCMonth() + 1);
+    let selectedYear = now.getUTCFullYear();
+    let selectedMonth = now.getUTCMonth() + 1;
+    if (hasSelectedWeekDate) {
+      const anchor = new Date(options.weekStartDate + 'T00:00:00Z');
+      // Add 3 days so a Sunday-aligned week like 2026-11-29 resolves to December (2026-12)
+      anchor.setUTCDate(anchor.getUTCDate() + 3);
+      selectedYear = anchor.getUTCFullYear();
+      selectedMonth = anchor.getUTCMonth() + 1;
+    }
     const targetYear = raw.dateRange?.year || selectedYear;
     const rawMonth = raw.dateRange?.month;
     const targetMonth = (explicitMonthInImage && rawMonth && rawMonth >= 1 && rawMonth <= 12)
