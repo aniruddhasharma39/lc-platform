@@ -13,7 +13,7 @@ import {
 } from './thingState';
 
 const TELEMETRY_CURSOR_SETTING_KEY = 'TELEMETRY_MONITOR_LAST_ID';
-export const MIN_VALID_CYCLE_SECONDS = 120;  // 2-minute (120s) minimum valid operational gate cycle
+export const MIN_VALID_CYCLE_SECONDS = 90;   // 1.5-minute (90s) minimum valid operational gate cycle
 export const FLICKER_MERGE_GAP_SECONDS = 30; // Brief <= 30s CLOSED dips merge back into ongoing OPEN cycle
 let lastProcessedId = 0;
 const lastKnownState = new Map<string, 'OPEN' | 'CLOSED'>();
