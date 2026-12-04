@@ -14,7 +14,7 @@ import {
   requireDeviceIngestSecret,
   requireModule,
 } from '../middleware/auth';
-import { verifyGateAccess } from '../lib/railwayHierarchy';
+import { buildUserGateWhereClause, verifyGateAccess } from '../lib/railwayHierarchy';
 import { publishMqttMessage } from '../lib/iotClient';
 import { checkAndDispatchGateStateAlert, checkAndDispatchGateStateEmailAlert } from '../lib/gateAlertSms';
 import { markTelemetryProcessed, recordGateTelemetryTransition } from '../lib/telemetryMonitor';
@@ -186,11 +186,12 @@ const MASTER_DEVICE_TYPES = new Set([
  * Live connectivity (online/offline) strictly uses computeThingConnectivity (65-minute cutoff),
  * never lifecycle status ('ACTIVE').
  */
-async function computeLcDeviceFleetSummary(nowMs: number = Date.now()) {
+async function computeLcDeviceFleetSummary(nowMs: number = Date.now(), gateWhere?: any) {
   const allLcThings = await prisma.deviceRegistry.findMany({
     where: {
       thingName: { startsWith: 'LC-', mode: 'insensitive' },
       deviceType: { not: 'SLAVE' },
+      ...(gateWhere ? { gate: gateWhere } : {}),
     },
     select: {
       id: true,
@@ -279,20 +280,34 @@ export function resolveAuthoritativeDeviceConnectivity(
  * GET /api/v1/devices/stats/summary
  * Device registry metrics and totals
  */
-router.get('/stats/summary', authenticate, async (_req, res, next) => {
+router.get('/stats/summary', authenticate, async (req: any, res, next) => {
   try {
-    const summary = await computeLcDeviceFleetSummary();
+    const gateWhere = isDeveloperUser(req.user)
+      ? undefined
+      : await buildUserGateWhereClause(req.user, prisma);
+    const summary = await computeLcDeviceFleetSummary(Date.now(), gateWhere);
     res.json(summary);
   } catch (error) {
     next(error);
   }
 });
 
+async function ensureDeviceReadAccess(req: any, res: any, device: { gateId: number | null }): Promise<boolean> {
+  if (device.gateId) {
+    return ensureGateAccess(req, res, device.gateId);
+  }
+  if (isDeveloperUser(req.user) || req.user?.allowedModules?.includes('devices')) {
+    return true;
+  }
+  res.status(403).json({ error: 'Forbidden: Unassigned device access requires Device Registry permission' });
+  return false;
+}
+
 /**
  * GET /api/v1/devices
  * List registered devices with search and filters
  */
-router.get('/', authenticate, async (req, res, next) => {
+router.get('/', authenticate, async (req: any, res, next) => {
   try {
     const { search, deviceType, status, gateId, unassigned, page = '1', limit = '50' } = req.query;
 
@@ -306,6 +321,11 @@ router.get('/', authenticate, async (req, res, next) => {
     const andFilters: any[] = [
       { thingName: { startsWith: 'LC-', mode: 'insensitive' } },
     ];
+
+    if (!isDeveloperUser(req.user)) {
+      const gateWhere = await buildUserGateWhereClause(req.user, prisma);
+      andFilters.push({ gate: gateWhere });
+    }
 
     if (deviceType && typeof deviceType === 'string' && deviceType !== 'ALL') {
       if (deviceType.toUpperCase() === 'MASTER') {
@@ -546,6 +566,7 @@ router.get('/:id/telemetry', authenticate, async (req, res, next) => {
     if (!device) {
       return res.status(404).json({ error: 'Device not found in registry' });
     }
+    if (!(await ensureDeviceReadAccess(req, res, device))) return;
 
     const reqTab = typeof req.query.tab === 'string' ? req.query.tab.toLowerCase() : 'all';
     const rawLimit = parseInt(req.query.limit as string, 10);
@@ -779,6 +800,7 @@ router.get(['/:id/health-checks', '/:thingName/health-checks'], authenticate, as
     if (!device) {
       return res.status(404).json({ error: 'Device not found in registry' });
     }
+    if (!(await ensureDeviceReadAccess(req, res, device))) return;
 
     const checks = await prisma.deviceHealthCheck.findMany({
       where: {
@@ -1218,6 +1240,17 @@ router.post(['/telemetry', '/:thingName/telemetry'], requireDeviceIngestSecret, 
       if (!previousState || currentState !== previousState) {
         console.log(`⚡ [STATE DETECTED] Gate "${device.thingName}": ${previousState || 'INITIAL'} ➔ ${currentState}${skipAlerts ? ' (alerts suppressed)' : ''}`);
 
+        const recordedEvent = await recordGateTelemetryTransition({
+          gateId: device.gateId,
+          masterId: device.masterId,
+          thingName: device.thingName,
+          newState: currentState,
+          timestamp: telemetry.receivedAt,
+        }).catch(err => {
+          console.error('Error recording telemetry event for reports:', err);
+          return null;
+        });
+
         if (previousState && currentState === 'OPEN' && currentState !== previousState && !skipAlerts) {
           checkAndDispatchGateStateAlert({
             deviceId: device.id,
@@ -1226,17 +1259,10 @@ router.post(['/telemetry', '/:thingName/telemetry'], requireDeviceIngestSecret, 
             thingName: device.thingName,
             serialNumber: device.serialNumber,
             newState: currentState,
-            timestamp: telemetry.receivedAt,
+            timestamp: recordedEvent?.openedAt ? new Date(recordedEvent.openedAt) : telemetry.receivedAt,
+            eventId: recordedEvent?.id ?? null,
           }).catch(err => console.error('Error dispatching gate state alert:', err));
         }
-
-        await recordGateTelemetryTransition({
-          gateId: device.gateId,
-          masterId: device.masterId,
-          thingName: device.thingName,
-          newState: currentState,
-          timestamp: telemetry.receivedAt,
-        }).catch(err => console.error('Error recording telemetry event for reports:', err));
       }
 
       markTelemetryProcessed(device.thingName, currentState, telemetry.id);
@@ -1417,6 +1443,7 @@ router.get('/:id', authenticate, async (req, res, next) => {
     if (!device) {
       return res.status(404).json({ error: 'Device not found in registry' });
     }
+    if (!(await ensureDeviceReadAccess(req, res, device))) return;
 
     const [simEvidence, latestAnyTele, latestHealth] = await Promise.all([
       device.masterId

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../config.dart';
+import '../../services/api_client.dart';
 import 'face_enrollment_screen.dart';
 import 'live_face_camera_screen.dart';
 
@@ -112,13 +113,11 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
       final List<dynamic> list = json.decode(raw);
       if (list.isEmpty) return;
 
-      final res = await http.post(
-        Uri.parse('$baseUrl/attendance/sync-offline'),
-        headers: {
-          'Authorization': 'Bearer ${widget.token}',
-          'Content-Type': 'application/json',
-        },
+      final res = await ApiClient.instance.post(
+        '$baseUrl/attendance/sync-offline',
+        headers: const {'Content-Type': 'application/json'},
         body: json.encode({'punches': list}),
+        fallbackToken: widget.token,
       );
 
       if (res.statusCode == 200) {
@@ -265,9 +264,9 @@ class _ShiftAttendanceScreenState extends State<ShiftAttendanceScreen> {
 
   Future<void> _fetchActiveDuty() async {
     try {
-      final res = await http.get(
-        Uri.parse('$baseUrl/attendance/active-duty'),
-        headers: {'Authorization': 'Bearer ${widget.token}'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/attendance/active-duty',
+        fallbackToken: widget.token,
       );
 
       if (res.statusCode == 200) {

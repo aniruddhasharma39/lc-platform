@@ -278,7 +278,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
       final names = unmatched.map((r) => r['rawName'] ?? 'Staff').join(', ');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Please assign or + Add Gateman for: $names (or remove the row).'),
+          content: Text('Please assign an existing Gateman for: $names (or add them via Add Gateman before uploading roster).'),
           backgroundColor: const Color(0xFFB45309),
         ),
       );
@@ -301,13 +301,6 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
     Navigator.of(context).pop();
   }
 
-  String _cleanSheetStaffName(String raw) {
-    return raw
-        .replaceFirst(RegExp(r'^[A-Za-z]\s*[-–—:.]\s*'), '')
-        .replaceFirst(RegExp(r'^\d+\s*[.)\-:]\s*'), '')
-        .trim();
-  }
-
   Future<void> _openInlineAddGatemanSheet(int rowIndex) async {
     final gateId = _gate['id'] as int?;
     final baseUrl = widget.baseUrl;
@@ -315,12 +308,6 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
     if (gateId == null || baseUrl == null || getToken == null) return;
 
     final rawName = (_staffRows[rowIndex]['rawName'] ?? '').toString();
-    int mode = 0; // 0 = Add New, 1 = Pick Existing
-    final nameController = TextEditingController(text: _cleanSheetStaffName(rawName));
-    final mobileController = TextEditingController();
-    final empIdController = TextEditingController(
-      text: (_staffRows[rowIndex]['rawEmployeeId'] ?? '').toString(),
-    );
     final searchController = TextEditingController();
 
     List<dynamic> staffResults = [];
@@ -360,14 +347,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
       });
       try {
         final token = await getToken();
-        final body = existingUserId != null
-            ? {'gateId': gateId, 'existingUserId': existingUserId}
-            : {
-                'gateId': gateId,
-                'fullName': nameController.text.trim(),
-                'mobile': mobileController.text.trim(),
-                'employeeId': empIdController.text.trim(),
-              };
+        final body = {'gateId': gateId, 'existingUserId': existingUserId};
 
         final res = await http.post(
           Uri.parse('$baseUrl/roster/add-gateman'),
@@ -385,8 +365,8 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
               if (!exists) {
                 _candidateGatemen.add({
                   'id': newUserId,
-                  'fullName': u['fullName'] ?? nameController.text.trim(),
-                  'employeeId': u['employeeId'] ?? empIdController.text.trim(),
+                  'fullName': u['fullName'] ?? 'Staff',
+                  'employeeId': u['employeeId'] ?? '',
                   'designation': 'Gateman',
                   'role': 'Gateman',
                   'pmeStatus': 'NOT_SET',
@@ -441,7 +421,7 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                       children: [
                         const Expanded(
                           child: Text(
-                            'Add / Link Gateman',
+                            'Assign Existing Gateman',
                             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
                           ),
                         ),
@@ -454,32 +434,6 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                     Text(
                       'For sheet row: $rawName',
                       style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ChoiceChip(
-                            label: const Center(child: Text('Add New Gateman')),
-                            selected: mode == 0,
-                            onSelected: (_) => setModalState(() {
-                              mode = 0;
-                              modalError = null;
-                            }),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: ChoiceChip(
-                            label: const Center(child: Text('Pick Existing')),
-                            selected: mode == 1,
-                            onSelected: (_) => setModalState(() {
-                              mode = 1;
-                              modalError = null;
-                            }),
-                          ),
-                        ),
-                      ],
                     ),
                     if (modalError != null) ...[
                       const SizedBox(height: 10),
@@ -494,61 +448,6 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                       ),
                     ],
                     const SizedBox(height: 12),
-                    if (mode == 0) ...[
-                      TextField(
-                        controller: nameController,
-                        decoration: const InputDecoration(
-                          labelText: 'Full Name *',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: mobileController,
-                        keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
-                          labelText: 'Mobile Number (10 digits) *',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: empIdController,
-                        decoration: const InputDecoration(
-                          labelText: 'Employee ID (Optional)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          onPressed: isSaving
-                              ? null
-                              : () {
-                                  if (nameController.text.trim().isEmpty) {
-                                    setModalState(() => modalError = 'Full Name is required');
-                                    return;
-                                  }
-                                  final digits = mobileController.text.replaceAll(RegExp(r'\D'), '');
-                                  if (digits.length < 10) {
-                                    setModalState(() => modalError = 'Valid 10-digit Mobile Number is required');
-                                    return;
-                                  }
-                                  submitAdd(setModalState: setModalState, sheetCtx: sheetCtx);
-                                },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF0F172A),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                          child: Text(isSaving ? 'Adding...' : 'Add & Assign to Row'),
-                        ),
-                      ),
-                    ] else ...[
                       TextField(
                         controller: searchController,
                         decoration: const InputDecoration(
@@ -598,7 +497,6 @@ class _RosterAiReviewDialogState extends State<RosterAiReviewDialog> {
                             },
                           ),
                         ),
-                    ],
                   ],
                 ),
               ),

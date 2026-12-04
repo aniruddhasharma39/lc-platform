@@ -19,8 +19,10 @@ import 'device_registry/device_registry_screen.dart';
 import 'lc_gates/lc_gates_screen.dart';
 import 'reports/reports_screen.dart';
 import 'cluster/full_screen_map_screen.dart';
+import '../services/api_client.dart';
 import '../services/home_cache_service.dart';
 import '../services/lc_gates_cache_service.dart';
+import '../services/push_notification_service.dart';
 import '../services/reports_cache_service.dart';
 import '../utils/app_feedback.dart';
 import '../utils/user_utils.dart';
@@ -98,7 +100,7 @@ List<dynamic> _sortModules(List<dynamic> rawModules) {
   return list;
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
+class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingObserver {
   final List<String> _viewHistory = [];
   List<dynamic> _users = [];
   List<dynamic> _roles = [];
@@ -275,6 +277,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<dynamic> _notifications = [];
   int _unreadNotifsCount = 0;
   Timer? _notifsTimer;
+  StreamSubscription<Map<String, dynamic>>? _pushAlertSub;
 
   bool get _canManageUsers =>
       _isDeveloper ||
@@ -362,6 +365,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadCachedModules();
     _loadInitialHomeCache().then((_) {
       _syncDashboardSummary(forceFullReload: false);
@@ -370,6 +374,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _fetchNotifications();
     _fetchFaceEnrollmentStatus();
     _notifsTimer = Timer.periodic(const Duration(seconds: 30), (_) => _fetchNotifications());
+    _pushAlertSub = PushNotificationService.onForegroundAlert.listen((_) {
+      if (mounted) {
+        _fetchNotifications();
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _fetchNotifications();
+    }
   }
 
   Future<void> _loadInitialHomeCache() async {
@@ -407,6 +423,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pushAlertSub?.cancel();
     _notifsTimer?.cancel();
     _userSearchCtrl.dispose();
     super.dispose();
@@ -419,29 +437,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   bool _isLoggingOut = false;
 
-  Future<bool> _tryRefreshAccessToken() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final refreshToken = prefs.getString('refreshToken');
-      if (refreshToken == null || refreshToken.isEmpty) return false;
-      final res = await http.post(
-        Uri.parse('$baseUrl/auth/refresh'),
-        headers: {'Content-Type': 'application/json'},
-        body: json.encode({'refreshToken': refreshToken}),
-      ).timeout(const Duration(seconds: 6));
-      if (res.statusCode == 200) {
-        final data = json.decode(res.body);
-        if (data is Map && data['token'] != null) {
-          await prefs.setString('token', data['token'].toString());
-          if (data['refreshToken'] != null) {
-            await prefs.setString('refreshToken', data['refreshToken'].toString());
-          }
-          return true;
-        }
-      }
-    } catch (_) {}
-    return false;
-  }
+  Future<bool> _tryRefreshAccessToken() => ApiClient.instance.refreshAccessToken();
 
   Future<void> _handleSessionExpired() async {
     if (_isLoggingOut) return;
@@ -451,6 +447,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
     if (_isLoggingOut) return;
     _isLoggingOut = true;
+    _pushAlertSub?.cancel();
     _notifsTimer?.cancel();
     HomeCacheService.instance.clearUserCache(_userId);
     LCGatesCacheService.instance.hardClear(_userId);
@@ -462,9 +459,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final token = await _getToken();
       if (token.isEmpty) return;
-      final res = await http.get(
-        Uri.parse('$baseUrl/notifications'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/notifications',
+        fallbackToken: token,
       );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -488,9 +485,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final token = await _getToken();
       if (token.isEmpty) return;
-      final res = await http.get(
-        Uri.parse('$baseUrl/attendance/enrollment-status'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/attendance/enrollment-status',
+        fallbackToken: token,
       );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -499,6 +496,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _isFaceEnrolled = data['isFaceEnrolled'] == true;
           });
         }
+      } else if (res.statusCode == 401) {
+        await _handleSessionExpired();
       }
     } catch (_) {}
   }
@@ -513,9 +512,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
     try {
       final token = await _getToken();
-      await http.post(
-        Uri.parse('$baseUrl/notifications/clear-all'),
-        headers: {'Authorization': 'Bearer $token'},
+      await ApiClient.instance.post(
+        '$baseUrl/notifications/clear-all',
+        fallbackToken: token,
       );
     } catch (_) {}
   }
@@ -523,11 +522,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _markAllNotifsRead() async {
     try {
       final token = await _getToken();
-      await http.post(
-        Uri.parse('$baseUrl/notifications/read-all'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.post(
+        '$baseUrl/notifications/read-all',
+        fallbackToken: token,
       );
-      if (mounted) {
+      if (res.statusCode >= 200 && res.statusCode < 300 && mounted) {
         setState(() {
           for (var n in _notifications) {
             n['read'] = true;
@@ -543,11 +542,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _markNotificationRead(String id) async {
     try {
       final token = await _getToken();
-      await http.put(
-        Uri.parse('$baseUrl/notifications/$id/read'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.put(
+        '$baseUrl/notifications/$id/read',
+        fallbackToken: token,
       );
-      if (mounted) {
+      if (res.statusCode >= 200 && res.statusCode < 300 && mounted) {
         setState(() {
           final item = _notifications.firstWhere((n) => n['id'].toString() == id, orElse: () => null);
           if (item != null && (item['read'] != true && item['isRead'] != true)) {
@@ -573,9 +572,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
     try {
       final token = await _getToken();
-      await http.delete(
-        Uri.parse('$baseUrl/notifications/$id'),
-        headers: {'Authorization': 'Bearer $token'},
+      await ApiClient.instance.delete(
+        '$baseUrl/notifications/$id',
+        fallbackToken: token,
       );
     } catch (_) {}
   }
@@ -1133,14 +1132,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (!force && _roles.isNotEmpty && _users.isNotEmpty) return;
     setState(() => _isLoading = true);
     final token = await _getToken();
-    final headers = {'Authorization': 'Bearer $token'};
     try {
       final futures = <Future<http.Response>>[
         _canManageUsers
-            ? http.get(Uri.parse('$baseUrl/users'), headers: headers)
+            ? ApiClient.instance.get('$baseUrl/users', fallbackToken: token)
             : Future.value(http.Response('{"users":[],"pendingRequests":[]}', 200)),
-        http.get(Uri.parse('$baseUrl/roles'), headers: headers),
-        http.get(Uri.parse('$baseUrl/modules'), headers: headers),
+        ApiClient.instance.get('$baseUrl/roles', fallbackToken: token),
+        ApiClient.instance.get('$baseUrl/modules', fallbackToken: token),
         http.get(Uri.parse('$baseUrl/settings/branding')),
       ];
       final results = await Future.wait(futures);
@@ -1938,10 +1936,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final token = await _getToken();
     final endpoint = isRequest ? 'request/$id/$action' : '$id/$action';
     try {
-      final res = await http.put(
-        Uri.parse('$baseUrl/users/$endpoint'),
-        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
-        body: body != null ? json.encode(body) : null
+      final res = await ApiClient.instance.put(
+        '$baseUrl/users/$endpoint',
+        headers: const {'Content-Type': 'application/json'},
+        body: body != null ? json.encode(body) : null,
+        fallbackToken: token,
       );
       if (res.statusCode >= 200 && res.statusCode < 300) {
         dynamic resData;
@@ -2126,12 +2125,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _deleteUser(int id, String userName) async {
     final token = await _getToken();
     try {
-      final res = await http.delete(
-        Uri.parse('$baseUrl/users/$id'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      final res = await ApiClient.instance.delete(
+        '$baseUrl/users/$id',
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: token,
       );
       if (res.statusCode >= 200 && res.statusCode < 300) {
         _fetchAuxiliaryData(force: true);

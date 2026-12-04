@@ -8,6 +8,7 @@ import { prisma } from '../lib/prisma';
 import { authenticate, getJwtRefreshSecret, getJwtSecret } from '../middleware/auth';
 import { send2FactorSmsOtp } from '../lib/twofactor';
 import { dispatchNewRegistrationApproverEmails, sendEmailOtp } from '../lib/emailService';
+import { getExamCompliance } from './roster';
 import { extractRegistrationUserFields, checkRegistrationUniqueness } from '../lib/userExtract';
 import { validateRegistrationUniqueness } from '../lib/uniqueness';
 import {
@@ -193,10 +194,17 @@ router.post('/check-availability', async (req, res, next) => {
   try {
     const { email, mobile, employeeId, formId } = req.body;
     let schemaStr: string | null = null;
-    if (formId) {
-      const form = await prisma.registrationForm.findUnique({ where: { id: parseInt(formId) } });
-      if (form) schemaStr = form.schema;
+    const parsedFormId = formId ? parseInt(String(formId), 10) : NaN;
+    let form = !isNaN(parsedFormId)
+      ? await prisma.registrationForm.findUnique({ where: { id: parsedFormId } })
+      : null;
+    if (!form || form.status !== 'LIVE') {
+      form = await prisma.registrationForm.findFirst({
+        where: { status: 'LIVE' },
+        orderBy: { version: 'desc' },
+      });
     }
+    if (form) schemaStr = form.schema;
     const result = await checkRegistrationUniqueness({ email, mobile, employeeId }, undefined, schemaStr);
     res.json({
       available: !result.hasConflict,
@@ -277,8 +285,7 @@ router.post('/register/otp/send', async (req, res, next) => {
 
     console.log(`\n=================================================`);
     console.log(`📱 [REGISTRATION OTP DISPATCH] (DLT SMS)`);
-    console.log(`📞 Recipient: +91${cleanDigits}`);
-    console.log(`🔑 Verification Code: ${otp}`);
+    console.log(`📞 Recipient: +91******${cleanDigits.slice(-4)}`);
     console.log(`⏱️  Valid for: 10 minutes`);
     console.log(`=================================================\n`);
 
@@ -472,9 +479,15 @@ router.post('/register', upload.any(), async (req, res, next) => {
         ? parsedData.gateIds.map((id: any) => parseInt(id, 10)).filter((n: number) => !isNaN(n))
         : [parseInt(parsedData.gateIds, 10)].filter((n: number) => !isNaN(n));
     } else if (req.body.gateIds) {
-      gateIds = Array.isArray(req.body.gateIds)
-        ? req.body.gateIds.map((id: any) => parseInt(id, 10)).filter((n: number) => !isNaN(n))
-        : [parseInt(req.body.gateIds, 10)].filter((n: number) => !isNaN(n));
+      let rawGateIds: any = req.body.gateIds;
+      if (typeof rawGateIds === 'string' && rawGateIds.trim().startsWith('[')) {
+        try { rawGateIds = JSON.parse(rawGateIds); } catch (_) {}
+      } else if (typeof rawGateIds === 'string' && rawGateIds.includes(',')) {
+        rawGateIds = rawGateIds.split(',');
+      }
+      gateIds = Array.isArray(rawGateIds)
+        ? rawGateIds.map((id: any) => parseInt(String(id).trim(), 10)).filter((n: number) => !isNaN(n))
+        : [parseInt(String(rawGateIds).trim(), 10)].filter((n: number) => !isNaN(n));
     }
 
     const declarationConfirmed = Boolean(parsedData.declarationConfirmed ?? req.body.declarationConfirmed ?? false);
@@ -633,7 +646,7 @@ router.post('/register', upload.any(), async (req, res, next) => {
 
     const request = await prisma.registrationRequest.create({
       data: {
-        formId,
+        formId: form.id,
         data: JSON.stringify(dataToStore),
         requestedRoleId: requestedRoleId !== -1 ? requestedRoleId : null,
         department: department || (desigCfg ? desigCfg.department : null),
@@ -1061,10 +1074,12 @@ router.post('/otp/send', async (req, res, next) => {
       }
     });
 
+    const maskedRecipient = targetIdentifier.includes('@')
+      ? `${targetIdentifier.slice(0, 2)}***@${targetIdentifier.split('@')[1]}`
+      : `******${targetIdentifier.slice(-4)}`;
     console.log(`\n=================================================`);
-    console.log(`🔐 [OTP DISPATCH] Method: ${type.toUpperCase()} (SMS TEXT)`);
-    console.log(`📱 Recipient: ${targetIdentifier}`);
-    console.log(`🔑 Verification Code: ${otp}`);
+    console.log(`🔐 [OTP DISPATCH] Method: ${type.toUpperCase()}`);
+    console.log(`📱 Recipient: ${maskedRecipient}`);
     console.log(`⏱️  Valid for: 10 minutes`);
     console.log(`=================================================\n`);
 
@@ -1380,9 +1395,126 @@ router.get('/me', authenticate, async (req: any, res, next) => {
       division: user.division,
       stationId: user.stationId,
       metadata: user.metadata,
+      pmeDate: user.pmeDate,
+      pmeExpiryDate: user.pmeExpiryDate,
+      pmeCertificateNo: user.pmeCertificateNo,
+      pmeStatus: getExamCompliance(user.pmeExpiryDate),
+      rcDate: user.rcDate,
+      rcExpiryDate: user.rcExpiryDate,
+      rcInstitute: user.rcInstitute,
+      rcStatus: getExamCompliance(user.rcExpiryDate),
       createdAt: user.createdAt,
       status: user.status,
       allowedModules,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const selfQualificationsSchema = z.object({
+  pmeDate: z.string().trim().optional().nullable(),
+  pmeExpiryDate: z.string().trim().optional().nullable(),
+  pmeCertificateNo: z.string().trim().optional().nullable(),
+  rcDate: z.string().trim().optional().nullable(),
+  rcExpiryDate: z.string().trim().optional().nullable(),
+  rcInstitute: z.string().trim().optional().nullable(),
+});
+
+function parseOptionalDate(val?: string | null): Date | null {
+  if (!val || !val.trim()) return null;
+  const d = new Date(val.trim());
+  if (isNaN(d.getTime())) {
+    throw new Error(`Invalid date format: ${val}`);
+  }
+  return d;
+}
+
+/**
+ * PATCH /api/v1/auth/me/qualifications
+ * Allows Gateman / Restkeeper to fill or update their own PME & RC details.
+ */
+router.patch('/me/qualifications', authenticate, async (req: any, res, next) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: { role: { select: { name: true } } },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const roleOrDesig = `${user.role?.name || ''} ${user.designation || ''}`.toLowerCase();
+    if (!roleOrDesig.includes('gateman') && !roleOrDesig.includes('restkeeper')) {
+      return res.status(403).json({ error: 'Only Gateman or Restkeeper profiles can update PME & RC qualifications.' });
+    }
+
+    const parsed = selfQualificationsSchema.parse(req.body);
+
+    let pmeDate: Date | null = null;
+    let pmeExpiryDate: Date | null = null;
+    let rcDate: Date | null = null;
+    let rcExpiryDate: Date | null = null;
+    try {
+      pmeDate = parseOptionalDate(parsed.pmeDate);
+      pmeExpiryDate = parseOptionalDate(parsed.pmeExpiryDate);
+      rcDate = parseOptionalDate(parsed.rcDate);
+      rcExpiryDate = parseOptionalDate(parsed.rcExpiryDate);
+    } catch (e: any) {
+      return res.status(400).json({ error: e.message || 'Invalid date' });
+    }
+
+    if (pmeDate && pmeExpiryDate && pmeExpiryDate < pmeDate) {
+      return res.status(400).json({ error: 'PME Expiry Date cannot be earlier than PME Date.' });
+    }
+    if (rcDate && rcExpiryDate && rcExpiryDate < rcDate) {
+      return res.status(400).json({ error: 'RC Expiry Date cannot be earlier than RC Date.' });
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        ...(parsed.pmeDate !== undefined ? { pmeDate } : {}),
+        ...(parsed.pmeExpiryDate !== undefined ? { pmeExpiryDate } : {}),
+        ...(parsed.pmeCertificateNo !== undefined
+          ? { pmeCertificateNo: parsed.pmeCertificateNo?.trim() || null }
+          : {}),
+        ...(parsed.rcDate !== undefined ? { rcDate } : {}),
+        ...(parsed.rcExpiryDate !== undefined ? { rcExpiryDate } : {}),
+        ...(parsed.rcInstitute !== undefined
+          ? { rcInstitute: parsed.rcInstitute?.trim() || null }
+          : {}),
+      },
+      select: {
+        id: true,
+        pmeDate: true,
+        pmeExpiryDate: true,
+        pmeCertificateNo: true,
+        rcDate: true,
+        rcExpiryDate: true,
+        rcInstitute: true,
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        userId: user.id,
+        action: 'SELF_UPDATE_PME_RC',
+        details: `Updated PME/RC qualifications by ${user.fullName} (${user.employeeId})`,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      pmeDate: updated.pmeDate,
+      pmeExpiryDate: updated.pmeExpiryDate,
+      pmeCertificateNo: updated.pmeCertificateNo,
+      pmeStatus: getExamCompliance(updated.pmeExpiryDate),
+      rcDate: updated.rcDate,
+      rcExpiryDate: updated.rcExpiryDate,
+      rcInstitute: updated.rcInstitute,
+      rcStatus: getExamCompliance(updated.rcExpiryDate),
     });
   } catch (error) {
     next(error);

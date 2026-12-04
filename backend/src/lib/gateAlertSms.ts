@@ -207,8 +207,74 @@ const lastDispatchedAlertTimes = new Map<string, number>();
 const lastAlertedEventIds = new Map<number, number>();
 const pendingAlertTimers = new Map<number, NodeJS.Timeout>();
 const pendingAlertEventIds = new Map<number, number>();
+const pendingCloseWindows = new Map<string, { gateId: number; closedAtMs: number; expiresAtMs: number }>();
 const GATE_ALERT_COOLDOWN_MS = 90000; // 90 seconds fallback cooldown per gate
 const MIN_ALERT_CONFIRMATION_MS = 90000; // 1.5-minute (90s) confirmation before alerting on telemetry OPEN
+
+/**
+ * Registers or clears an active 30s flicker-merge close hold so 90s alert confirmation
+ * waits for short closes (<90s) to settle before dispatching push/SMS alerts.
+ */
+export function setGatePendingCloseWindow(
+  debounceKey: string,
+  gateId: number,
+  closedAt: Date | null,
+  holdMs = 30000
+): void {
+  if (!closedAt) {
+    pendingCloseWindows.delete(debounceKey);
+    return;
+  }
+  pendingCloseWindows.set(debounceKey, {
+    gateId,
+    closedAtMs: closedAt.getTime(),
+    expiresAtMs: Date.now() + holdMs + 2000,
+  });
+}
+
+function getActivePendingCloseForGate(gateId: number): { closedAtMs: number; expiresAtMs: number } | null {
+  const now = Date.now();
+  let earliest: { closedAtMs: number; expiresAtMs: number } | null = null;
+  for (const [key, entry] of pendingCloseWindows.entries()) {
+    if (entry.expiresAtMs <= now) {
+      pendingCloseWindows.delete(key);
+      continue;
+    }
+    if (entry.gateId === gateId) {
+      if (!earliest || entry.closedAtMs < earliest.closedAtMs) {
+        earliest = { closedAtMs: entry.closedAtMs, expiresAtMs: entry.expiresAtMs };
+      }
+    }
+  }
+  return earliest;
+}
+
+async function getPersistedLastAlertedEventId(gateId: number): Promise<number | null> {
+  const cached = lastAlertedEventIds.get(gateId);
+  if (cached) return cached;
+  try {
+    const setting = await prisma.appSetting.findUnique({
+      where: { key: `GATE_ALERT_LAST_EVENT_${gateId}` },
+      select: { value: true },
+    });
+    const parsed = setting ? parseInt(setting.value, 10) : NaN;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      lastAlertedEventIds.set(gateId, parsed);
+      return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function persistLastAlertedEventId(gateId: number, eventId: number): Promise<void> {
+  lastAlertedEventIds.set(gateId, eventId);
+  const key = `GATE_ALERT_LAST_EVENT_${gateId}`;
+  await prisma.appSetting.upsert({
+    where: { key },
+    update: { value: String(eventId) },
+    create: { key, value: String(eventId) },
+  }).catch(() => {});
+}
 
 /**
  * Checks authorized recipients mapped to this gate/device.
@@ -266,13 +332,23 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
 
   // 1b. Event-based 90s cycle confirmation (matches Reports MIN_VALID_CYCLE_SECONDS = 90)
   if (eventId) {
-    if (lastAlertedEventIds.get(effectiveGateId) === eventId) {
-      console.log(`⏱️ [GATE STATE ALERT] Suppressing duplicate alert for Gate #${effectiveGateId} (${newState}) — same Event #${eventId} after brief sensor dip.`);
+    const alreadyAlertedEventId = await getPersistedLastAlertedEventId(effectiveGateId);
+    if (alreadyAlertedEventId === eventId) {
+      console.log(`⏱️ [GATE STATE ALERT] Suppressing duplicate alert for Gate #${effectiveGateId} (${newState}) — same Event #${eventId} already alerted.`);
       return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'SAME_EVENT_FLAP_SUPPRESSED', emailResults: [] };
     }
     if (pendingAlertEventIds.get(effectiveGateId) === eventId) {
       console.log(`⏳ [GATE STATE ALERT] 90s confirmation already pending for Gate #${effectiveGateId} (Event #${eventId}); ignoring sensor dip.`);
       return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'CONFIRMATION_PENDING', emailResults: [] };
+    }
+
+    const initialEv = await prisma.lCGateEvent.findUnique({
+      where: { id: eventId },
+      select: { id: true, status: true, openedAt: true, closedAt: true },
+    });
+    if (!initialEv || initialEv.status !== 'OPEN' || initialEv.closedAt !== null) {
+      console.log(`⏱️ [GATE STATE ALERT] Skipping alert for Gate #${effectiveGateId} (Event #${eventId}) — event is already closed.`);
+      return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'EVENT_ALREADY_CLOSED', emailResults: [] };
     }
 
     const existingTimer = pendingAlertTimers.get(effectiveGateId);
@@ -281,21 +357,45 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
       pendingAlertTimers.delete(effectiveGateId);
     }
 
+    const elapsedMs = Math.max(0, Date.now() - initialEv.openedAt.getTime());
+    const remainingDelayMs = Math.max(0, MIN_ALERT_CONFIRMATION_MS - elapsedMs);
+
     pendingAlertEventIds.set(effectiveGateId, eventId);
-    console.log(`⏳ [GATE STATE ALERT] Scheduling 90s cycle confirmation for Gate #${effectiveGateId} (${gate.lcNumber}, Event #${eventId})...`);
+    console.log(`⏳ [GATE STATE ALERT] Scheduling 90s cycle confirmation for Gate #${effectiveGateId} (${gate.lcNumber}, Event #${eventId}) in ${Math.round(remainingDelayMs / 1000)}s...`);
 
     const timer = setTimeout(async () => {
       pendingAlertTimers.delete(effectiveGateId);
       pendingAlertEventIds.delete(effectiveGateId);
       try {
-        const ev = await prisma.lCGateEvent.findUnique({
+        let ev = await prisma.lCGateEvent.findUnique({
           where: { id: eventId },
-          select: { id: true, status: true, closedAt: true },
+          select: { id: true, status: true, openedAt: true, closedAt: true },
         });
         if (!ev || ev.status !== 'OPEN' || ev.closedAt !== null) {
           console.log(`⏱️ [GATE STATE ALERT] Cancelled alert for Gate #${effectiveGateId} (Event #${eventId}) — closed before 90s minimum cycle threshold.`);
           return;
         }
+
+        // Wait for any active <90s flicker-merge close hold to settle before confirming dispatch
+        let pendingClose = getActivePendingCloseForGate(effectiveGateId);
+        if (pendingClose && (pendingClose.closedAtMs - ev.openedAt.getTime()) < MIN_ALERT_CONFIRMATION_MS) {
+          console.log(`⏳ [GATE STATE ALERT] Deferring alert for Gate #${effectiveGateId} (Event #${eventId}) — waiting for pending short CLOSED hold to settle...`);
+          const deadlineMs = Math.min(Date.now() + 33000, pendingClose.expiresAtMs);
+          while (Date.now() < deadlineMs) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            pendingClose = getActivePendingCloseForGate(effectiveGateId);
+            if (!pendingClose) break;
+          }
+          ev = await prisma.lCGateEvent.findUnique({
+            where: { id: eventId },
+            select: { id: true, status: true, openedAt: true, closedAt: true },
+          });
+          if (!ev || ev.status !== 'OPEN' || ev.closedAt !== null) {
+            console.log(`⏱️ [GATE STATE ALERT] Cancelled alert for Gate #${effectiveGateId} (Event #${eventId}) — settled CLOSED before 90s minimum cycle threshold.`);
+            return;
+          }
+        }
+
         await dispatchConfirmedGateAlert({
           options,
           gate,
@@ -304,13 +404,13 @@ export async function checkAndDispatchGateStateAlert(options: GateStateAlertOpti
           resolvedMasterSerial,
           isMultiMaster,
           newState,
-          timestamp,
+          timestamp: ev.openedAt,
           eventId,
         });
       } catch (err: any) {
         console.error(`❌ [GATE STATE ALERT] Error in 90s confirmation timer for Gate #${effectiveGateId}:`, err?.message || err);
       }
-    }, MIN_ALERT_CONFIRMATION_MS);
+    }, remainingDelayMs);
 
     pendingAlertTimers.set(effectiveGateId, timer);
     return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'CONFIRMATION_SCHEDULED', emailResults: [] };
@@ -352,9 +452,12 @@ async function dispatchConfirmedGateAlert(params: {
     eventId,
   } = params;
 
-  if (eventId && lastAlertedEventIds.get(effectiveGateId) === eventId) {
-    console.log(`⏱️ [GATE STATE ALERT] Suppressing duplicate alert for Gate #${effectiveGateId} (${newState}) — same Event #${eventId}.`);
-    return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'SAME_EVENT_FLAP_SUPPRESSED', emailResults: [] };
+  if (eventId) {
+    const alreadyAlertedEventId = await getPersistedLastAlertedEventId(effectiveGateId);
+    if (alreadyAlertedEventId === eventId) {
+      console.log(`⏱️ [GATE STATE ALERT] Suppressing duplicate alert for Gate #${effectiveGateId} (${newState}) — same Event #${eventId}.`);
+      return { dispatched: 0, dispatchedPush: 0, dispatchedEmails: 0, reason: 'SAME_EVENT_FLAP_SUPPRESSED', emailResults: [] };
+    }
   }
 
   const cooldownKey = `${effectiveGateId}_${newState}`;
@@ -367,7 +470,7 @@ async function dispatchConfirmedGateAlert(params: {
   }
   lastDispatchedAlertTimes.set(cooldownKey, now);
   if (eventId) {
-    lastAlertedEventIds.set(effectiveGateId, eventId);
+    await persistLastAlertedEventId(effectiveGateId, eventId);
   }
   // Use Master Serial (e.g. LC-47-01) when multiple masters exist on a single gate so DLT variable identifies which unit moved
   const smsIdentifier = (isMultiMaster && resolvedMasterSerial) ? resolvedMasterSerial : gate.lcNumber;
@@ -393,6 +496,8 @@ async function dispatchConfirmedGateAlert(params: {
             gateId: String(effectiveGateId),
             lcNumber: String(smsIdentifier),
             status: String(newState),
+            eventId: eventId ? String(eventId) : '',
+            openedAt: timestamp.toISOString(),
             type: 'GATE_STATE_ALERT'
           }
         }, pr.userId).then((ok) => {
@@ -411,6 +516,7 @@ async function dispatchConfirmedGateAlert(params: {
 
   const enrichedEmailOptions: GateEmailAlertOptions = {
     ...options,
+    timestamp,
     gateId: effectiveGateId,
     masterId: resolvedMasterId,
     masterSerial: resolvedMasterSerial,

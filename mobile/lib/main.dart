@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'config.dart';
 import 'screens/login_screen.dart';
 import 'screens/dashboard_screen.dart';
+import 'services/api_client.dart';
 import 'services/home_cache_service.dart';
 import 'services/lc_gates_cache_service.dart';
 import 'services/reports_cache_service.dart';
@@ -99,7 +100,28 @@ class _AuthWrapperState extends State<AuthWrapper> {
   @override
   void initState() {
     super.initState();
+    ApiClient.instance.onSessionExpired = _forceLogoutFromExpiredSession;
     _checkAuth();
+  }
+
+  @override
+  void dispose() {
+    if (ApiClient.instance.onSessionExpired == _forceLogoutFromExpiredSession) {
+      ApiClient.instance.onSessionExpired = null;
+    }
+    super.dispose();
+  }
+
+  Future<void> _forceLogoutFromExpiredSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    await _clearAuthAndCaches(prefs);
+    if (!mounted) return;
+    setState(() {
+      isAuthenticated = false;
+      user = null;
+      isLoading = false;
+    });
+    AppFeedback.showWarning(context, 'Your session has expired. Please log in again.');
   }
 
   Future<void> _checkAuth() async {
@@ -123,12 +145,26 @@ class _AuthWrapperState extends State<AuthWrapper> {
     
     if (token != null && userStr != null) {
       try {
-        final res = await http.get(
+        var res = await http.get(
           Uri.parse('$baseUrl/auth/me'),
           headers: {'Authorization': 'Bearer $token'},
         ).timeout(const Duration(seconds: 8));
 
+        if (res.statusCode == 401) {
+          final refreshed = await ApiClient.instance.refreshAccessToken();
+          if (refreshed) {
+            final newToken = prefs.getString('token') ?? '';
+            if (newToken.isNotEmpty) {
+              res = await http.get(
+                Uri.parse('$baseUrl/auth/me'),
+                headers: {'Authorization': 'Bearer $newToken'},
+              ).timeout(const Duration(seconds: 8));
+            }
+          }
+        }
+
         if (res.statusCode == 200) {
+          ApiClient.instance.resetSessionExpiryGuard();
           final serverUser = json.decode(res.body);
           final resolvedUser = serverUser is Map<String, dynamic>
               ? serverUser
@@ -142,7 +178,7 @@ class _AuthWrapperState extends State<AuthWrapper> {
             });
           }
         } else if (res.statusCode == 401) {
-          // Token expired or invalid! Clear storage, identity keys, and all user caches
+          // Access and refresh tokens are both expired or revoked
           await _clearAuthAndCaches(prefs);
           if (mounted) {
             setState(() {
@@ -233,6 +269,7 @@ class _AuthWrapperState extends State<AuthWrapper> {
       initialBranding: _cachedBranding,
       onLogin: (u, t) async {
         final prefs = await SharedPreferences.getInstance();
+        ApiClient.instance.resetSessionExpiryGuard();
         await prefs.setString('token', t);
         await prefs.setString('user', json.encode(u));
         await persistUserSessionPrefs(prefs, Map<String, dynamic>.from(u));

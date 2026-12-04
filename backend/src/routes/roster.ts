@@ -1,9 +1,10 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { z } from 'zod';
 import multer from 'multer';
 import { prisma } from '../lib/prisma';
-import { authenticate } from '../middleware/auth';
+import { authenticate, ensureGateAccess } from '../middleware/auth';
 import { sendPushToUserId } from '../lib/pushService';
 
 async function notifyRosterPublishedPush(
@@ -26,7 +27,7 @@ async function notifyRosterPublishedPush(
   }
 }
 import { DEFAULT_3_SHIFT_CONFIG } from './shifts';
-import { isDeveloperUser, getDesignationConfig, buildUserGateWhereClause } from '../lib/railwayHierarchy';
+import { isDeveloperUser, getDesignationConfig, buildUserGateWhereClause, verifyGateAccess } from '../lib/railwayHierarchy';
 import { analyzeRosterChartWithGemini } from '../lib/geminiRosterService';
 import { getISTDateString, getISTDayOfWeek } from '../lib/timeUtils';
 
@@ -56,6 +57,7 @@ export function getExamCompliance(expiryDate: Date | null): 'VALID' | 'DUE_SOON'
  */
 export function isRosterAuthor(user: any): boolean {
   if (!user) return false;
+  if (isDeveloperUser(user)) return true;
   const role = (user.role || '').toUpperCase();
   const desig = (user.designation || '').toUpperCase();
   return (
@@ -354,19 +356,38 @@ router.post('/publish', async (req: any, res, next) => {
       endTime: string;
     }>>();
 
-    // Fetch gate details for email notifications
+    // Fetch gate details & enforce strict hierarchical gate access for every gate in assignments
     const gateIds = Array.from(new Set(data.assignments.map(a => a.gateId)));
+    for (const gId of gateIds) {
+      if (!(await ensureGateAccess(req, res, gId))) return;
+    }
     const gates = await prisma.lCGate.findMany({
       where: { id: { in: gateIds } },
-      select: { id: true, lcNumber: true, locationName: true, station: { select: { name: true, code: true } } }
+      select: { id: true, stationId: true, division: true, zone: true, lcNumber: true, locationName: true, station: { select: { name: true, code: true, division: true } } }
     });
+    if (gates.length !== gateIds.length) {
+      return res.status(404).json({ error: 'One or more LC Gates not found' });
+    }
     const gateMap = new Map(gates.map(g => [g.id, g]));
 
-    // Fetch station details
+    // Fetch station details & enforce jurisdiction if non-developer
     const station = await prisma.station.findUnique({
       where: { id: data.stationId },
-      select: { name: true, code: true }
+      select: { id: true, name: true, code: true, division: true, zone: true }
     });
+    if (!station) {
+      return res.status(404).json({ error: 'Station not found' });
+    }
+    if (!isDeveloperUser(req.user)) {
+      const gateScopeWhere = await buildUserGateWhereClause(req.user, prisma);
+      const accessibleStation = await prisma.station.findFirst({
+        where: { id: data.stationId, gates: { some: gateScopeWhere } },
+        select: { id: true }
+      });
+      if (!accessibleStation) {
+        return res.status(403).json({ error: 'Forbidden: Station is outside your hierarchical jurisdiction' });
+      }
+    }
     const stationName = station ? `${station.name} (${station.code})` : 'Railway Station';
 
     for (const item of data.assignments) {
@@ -649,6 +670,7 @@ router.get('/gate-peers/:gateId', async (req: any, res, next) => {
     if (isNaN(gateId)) {
       return res.status(400).json({ error: 'Valid gateId parameter is required' });
     }
+    if (!(await ensureGateAccess(req, res, gateId))) return;
 
     const userGates = await prisma.userGate.findMany({
       where: {
@@ -1021,8 +1043,7 @@ router.get('/weekly', async (req: any, res, next) => {
     if (!gate) {
       return res.status(404).json({ error: 'LC Gate not found' });
     }
-
-    // Fetch active shift configuration for this gate or its station
+    if (!(await ensureGateAccess(req, res, gateId))) return;
     let shiftConfig: any = null;
     const dbConfig = await prisma.gateShiftConfig.findFirst({
       where: {
@@ -1355,6 +1376,7 @@ router.post('/publish-weekly', async (req: any, res, next) => {
     if (!gate) {
       return res.status(404).json({ error: 'LC Gate not found' });
     }
+    if (!(await ensureGateAccess(req, res, data.gateId))) return;
 
     const stationId = gate.stationId || 1;
     const mode = data.mode || 'SPECIFIC_WEEK';
@@ -1763,12 +1785,29 @@ router.get('/staff-search', async (req: any, res, next) => {
     const q = String(req.query.q || '').trim();
 
     let divisionFilter: string | undefined;
+    let zoneFilter: string | undefined;
     if (gateId && !isNaN(gateId)) {
+      if (!(await ensureGateAccess(req, res, gateId))) return;
       const gate = await prisma.lCGate.findUnique({
         where: { id: gateId },
-        include: { station: { select: { division: true } } },
+        include: { station: { select: { division: true, zone: true } } },
       });
       divisionFilter = gate?.division || gate?.station?.division || undefined;
+      zoneFilter = gate?.zone || gate?.station?.zone || undefined;
+    } else if (!isDeveloperUser(req.user)) {
+      const caller = await prisma.user.findUnique({
+        where: { id: req.user.id },
+        select: { division: true, zone: true, station: { select: { division: true, zone: true } } },
+      });
+      const callerDiv = caller?.division || caller?.station?.division || req.user.division;
+      const callerZone = caller?.zone || caller?.station?.zone || req.user.zone;
+      if (callerDiv && callerDiv !== 'All Divisions') {
+        divisionFilter = callerDiv;
+      } else if (callerZone) {
+        zoneFilter = callerZone;
+      } else {
+        return res.json({ staff: [] });
+      }
     }
 
     const users = await prisma.user.findMany({
@@ -1778,6 +1817,11 @@ router.get('/staff-search', async (req: any, res, next) => {
           OR: [
             { division: { equals: divisionFilter, mode: 'insensitive' } },
             { station: { division: { equals: divisionFilter, mode: 'insensitive' } } },
+          ],
+        } : zoneFilter ? {
+          OR: [
+            { zone: { equals: zoneFilter, mode: 'insensitive' } },
+            { station: { zone: { equals: zoneFilter, mode: 'insensitive' } } },
           ],
         } : {}),
         AND: [
@@ -1823,6 +1867,7 @@ const addGatemanSchema = z.object({
   existingUserId: z.coerce.number().int().positive().optional(),
   fullName: z.string().trim().min(2).optional(),
   mobile: z.string().trim().optional(),
+  email: z.string().trim().optional(),
   employeeId: z.string().trim().optional(),
 });
 
@@ -1845,6 +1890,15 @@ router.post('/add-gateman', async (req: any, res, next) => {
     if (!gate) {
       return res.status(404).json({ error: 'LC Gate not found' });
     }
+    if (!(await ensureGateAccess(req, res, data.gateId))) return;
+
+    const gateDiv = (gate.division || gate.station?.division || '').trim().toLowerCase();
+    const isSameDivisionScope = (target: { division?: string | null }) => {
+      if (isDeveloperUser(req.user)) return true;
+      const targetDiv = (target.division || '').trim().toLowerCase();
+      if (gateDiv && targetDiv && gateDiv !== targetDiv) return false;
+      return true;
+    };
 
     let targetUserId: number;
     let resolvedUser: any;
@@ -1854,29 +1908,46 @@ router.post('/add-gateman', async (req: any, res, next) => {
       if (!existing) {
         return res.status(404).json({ error: 'Selected staff member not found' });
       }
+      if (!isSameDivisionScope(existing)) {
+        return res.status(403).json({ error: 'Forbidden: Selected staff member belongs to a different division.' });
+      }
       targetUserId = existing.id;
       resolvedUser = existing;
     } else {
       if (!data.fullName) {
         return res.status(400).json({ error: 'Full Name is required' });
       }
-      const cleanMobile = (data.mobile || '').replace(/\D/g, '').slice(-10);
+      const rawDigits = (data.mobile || '').replace(/\D/g, '');
+      const cleanMobile = rawDigits.length >= 10 ? rawDigits.slice(-10) : '';
+      const cleanEmail = (data.email || '').trim().toLowerCase();
+      const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
       const cleanEmpId = (data.employeeId || '').trim();
-      if (cleanMobile.length !== 10) {
-        return res.status(400).json({ error: 'Valid 10-digit Mobile Number is required' });
+
+      if (rawDigits.length > 0 && cleanMobile.length !== 10) {
+        return res.status(400).json({ error: 'Mobile Number must be 10 digits' });
+      }
+      if (cleanEmail.length > 0 && !emailValid) {
+        return res.status(400).json({ error: 'Enter a valid Email Address' });
+      }
+      if (cleanMobile.length !== 10 && !emailValid) {
+        return res.status(400).json({ error: 'Provide at least a valid 10-digit Mobile Number or an Email Address' });
       }
 
-      // Check if already registered by mobile or employeeId
+      // Check if already registered by mobile, email, or employeeId
       const existingMatch = await prisma.user.findFirst({
         where: {
           OR: [
             ...(cleanMobile ? [{ mobile: cleanMobile }] : []),
+            ...(emailValid ? [{ email: { equals: cleanEmail, mode: 'insensitive' as const } }] : []),
             ...(cleanEmpId ? [{ employeeId: { equals: cleanEmpId, mode: 'insensitive' as const } }] : []),
           ],
         },
       });
 
       if (existingMatch) {
+        if (!isSameDivisionScope(existingMatch)) {
+          return res.status(403).json({ error: 'Forbidden: Matched staff member belongs to a different division.' });
+        }
         targetUserId = existingMatch.id;
         resolvedUser = existingMatch;
       } else {
@@ -1884,10 +1955,14 @@ router.post('/add-gateman', async (req: any, res, next) => {
           where: { name: { equals: 'Gateman', mode: 'insensitive' } },
         });
         const uniqueSuffix = `${Date.now()}`.slice(-6);
-        const finalMobile = cleanMobile || `9900${uniqueSuffix}`;
-        const finalEmpId = cleanEmpId || `GM_${finalMobile}`;
-        const finalEmail = `${finalEmpId.toLowerCase().replace(/[^a-z0-9_.-]/g, '_')}@lcplatform.local`;
-        const passwordHash = await bcrypt.hash(finalMobile, 10);
+        const randTwo = Math.floor(10 + Math.random() * 90);
+        const finalMobile = cleanMobile || `00${uniqueSuffix}${randTwo}`;
+        const finalEmpId = cleanEmpId || (cleanMobile ? `GM_${cleanMobile}` : `GM_${uniqueSuffix}${randTwo}`);
+        const finalEmail = emailValid
+          ? cleanEmail
+          : `${finalEmpId.toLowerCase().replace(/[^a-z0-9_.-]/g, '_')}@lcplatform.local`;
+        const initialPassword = crypto.randomBytes(32).toString('hex');
+        const passwordHash = await bcrypt.hash(initialPassword, 10);
 
         const created = await prisma.user.create({
           data: {

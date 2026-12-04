@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../config.dart';
@@ -11,6 +10,7 @@ import '../../main.dart';
 import '../../utils/app_feedback.dart';
 import '../../utils/file_download_helper.dart';
 import '../../utils/user_utils.dart';
+import '../../services/api_client.dart';
 import '../../services/home_cache_service.dart';
 import '../../services/lc_gates_cache_service.dart';
 
@@ -99,10 +99,11 @@ class _DeviceRegistryScreenState extends State<DeviceRegistryScreen> {
           final pageNum = index + 1;
           final qp = {...baseParams, 'page': '$pageNum'};
           final uri = Uri.parse('$baseUrl/devices').replace(queryParameters: qp);
-          return http.get(uri, headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          });
+          return ApiClient.instance.get(
+            uri.toString(),
+            headers: const {'Content-Type': 'application/json'},
+            fallbackToken: token,
+          );
         }),
       );
 
@@ -206,10 +207,11 @@ class _DeviceRegistryScreenState extends State<DeviceRegistryScreen> {
       if (_selectedStatus != 'ALL') queryParams['status'] = _selectedStatus;
 
       final uri = Uri.parse('$baseUrl/devices').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: {
-        'Authorization': 'Bearer $token',
-        'Content-Type': 'application/json',
-      });
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: token,
+      );
 
       if (res.statusCode == 200 && mounted) {
         final data = json.decode(res.body);
@@ -244,12 +246,10 @@ class _DeviceRegistryScreenState extends State<DeviceRegistryScreen> {
       if (mounted) {
         AppFeedback.showInfo(context, 'Publishing health check ping to $thingName...');
       }
-      final res = await http.post(
-        Uri.parse('$baseUrl/devices/$deviceId/health-check'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      final res = await ApiClient.instance.post(
+        '$baseUrl/devices/$deviceId/health-check',
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: token,
       );
 
       if (res.statusCode == 200) {
@@ -1037,10 +1037,12 @@ class _DeviceRegistryScreenState extends State<DeviceRegistryScreen> {
       AppFeedback.showInfo(context, 'Generating official ${format.toUpperCase()} report with Indian Railways crest...');
       final token = await _getToken();
       final uri = Uri.parse('$baseUrl/reports/export?reportType=device_mapping&format=$format');
-      final res = await http.get(uri, headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      }).timeout(const Duration(seconds: 25));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: token,
+        timeout: const Duration(seconds: 25),
+      );
 
       if (res.statusCode == 200) {
         final timestamp = DateTime.now().millisecondsSinceEpoch;
@@ -1255,10 +1257,12 @@ class _DeviceRegistryScreenState extends State<DeviceRegistryScreen> {
                                   try {
                                     final token = await _getToken();
                                     final uri = Uri.parse('$baseUrl/devices/$deviceId');
-                                    final res = await http.delete(uri, headers: {
-                                      'Authorization': 'Bearer $token',
-                                      'Content-Type': 'application/json',
-                                    }).timeout(const Duration(seconds: 15));
+                                    final res = await ApiClient.instance.delete(
+                                      uri.toString(),
+                                      headers: const {'Content-Type': 'application/json'},
+                                      fallbackToken: token,
+                                      timeout: const Duration(seconds: 15),
+                                    );
 
                                     if (res.statusCode == 200) {
                                       final uid = await loadCurrentUserId(widget.user);
@@ -1585,9 +1589,9 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
       final token = prefs.getString('token') ?? '';
       final deviceId = widget.device['id'];
 
-      final res = await http.get(
-        Uri.parse('$baseUrl/devices/$deviceId/telemetry?tab=$_activeTab&limit=$_pageSize&offset=0'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/devices/$deviceId/telemetry?tab=$_activeTab&limit=$_pageSize&offset=0',
+        fallbackToken: token,
       );
 
       if (res.statusCode == 200) {
@@ -1652,9 +1656,9 @@ class _DeviceInspectSheetState extends State<DeviceInspectSheet> {
       final deviceId = widget.device['id'];
       final offset = _historicPayloads.length;
 
-      final res = await http.get(
-        Uri.parse('$baseUrl/devices/$deviceId/telemetry?tab=$_activeTab&limit=$_pageSize&offset=$offset'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/devices/$deviceId/telemetry?tab=$_activeTab&limit=$_pageSize&offset=$offset',
+        fallbackToken: token,
       );
 
       if (res.statusCode == 200) {
@@ -2444,13 +2448,11 @@ class _DeviceSimManagementSheetState extends State<_DeviceSimManagementSheet> {
           'validityExpiryDate': _validityExpiryDate!.toIso8601String(),
       };
 
-      final res = await http.put(
-        Uri.parse('$baseUrl/devices/${widget.device['id']}/sim'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      final res = await ApiClient.instance.put(
+        '$baseUrl/devices/${widget.device['id']}/sim',
+        headers: const {'Content-Type': 'application/json'},
         body: json.encode(body),
+        fallbackToken: token,
       );
 
       if (res.statusCode == 200) {

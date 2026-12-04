@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import '../../config.dart';
+import '../../services/api_client.dart';
 
 class SupervisorAttendanceScreen extends StatefulWidget {
   final Map<String, dynamic> user;
@@ -71,9 +71,9 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
   Future<void> _fetchStationMatrix() async {
     try {
       final query = _selectedStationId != null ? '?stationId=$_selectedStationId' : '';
-      final res = await http.get(
-        Uri.parse('$baseUrl/attendance/station-matrix$query'),
-        headers: {'Authorization': 'Bearer ${widget.token}'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/attendance/station-matrix$query',
+        fallbackToken: widget.token,
       );
 
       if (res.statusCode == 200) {
@@ -99,9 +99,9 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
 
   Future<void> _fetchPendingManualRequests() async {
     try {
-      final res = await http.get(
-        Uri.parse('$baseUrl/attendance/pending-manual'),
-        headers: {'Authorization': 'Bearer ${widget.token}'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/attendance/pending-manual',
+        fallbackToken: widget.token,
       );
 
       if (res.statusCode == 200) {
@@ -120,13 +120,11 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
   Future<void> _handleReviewRequest(int requestId, String action) async {
     setState(() => _isProcessingAction = true);
     try {
-      final res = await http.post(
-        Uri.parse('$baseUrl/attendance/approve-manual/$requestId'),
-        headers: {
-          'Authorization': 'Bearer ${widget.token}',
-          'Content-Type': 'application/json',
-        },
+      final res = await ApiClient.instance.post(
+        '$baseUrl/attendance/approve-manual/$requestId',
+        headers: const {'Content-Type': 'application/json'},
         body: json.encode({'action': action}),
+        fallbackToken: widget.token,
       );
 
       if (!mounted) return;
@@ -158,9 +156,9 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
 
   Future<void> _fetchPendingReenrollments() async {
     try {
-      final res = await http.get(
-        Uri.parse('$baseUrl/attendance/pending-reenrollments'),
-        headers: {'Authorization': 'Bearer ${widget.token}'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/attendance/pending-reenrollments',
+        fallbackToken: widget.token,
       );
 
       if (res.statusCode == 200) {
@@ -179,13 +177,11 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
   Future<void> _handleReviewReenrollment(int reqId, String action, {String? notes}) async {
     setState(() => _isProcessingAction = true);
     try {
-      final res = await http.post(
-        Uri.parse('$baseUrl/attendance/approve-reenrollment/$reqId'),
-        headers: {
-          'Authorization': 'Bearer ${widget.token}',
-          'Content-Type': 'application/json',
-        },
+      final res = await ApiClient.instance.post(
+        '$baseUrl/attendance/approve-reenrollment/$reqId',
+        headers: const {'Content-Type': 'application/json'},
         body: json.encode({'action': action, 'notes': notes}),
+        fallbackToken: widget.token,
       );
 
       if (!mounted) return;

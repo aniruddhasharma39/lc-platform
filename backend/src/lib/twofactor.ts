@@ -54,8 +54,8 @@ export async function send2FactorSmsOtp(mobile: string, otp: string): Promise<Se
   try {
     const tsmsUrl = `https://2factor.in/API/V1/${apiKey}/ADDON_SERVICES/SEND/TSMS`;
 
-    console.log(`📡 [2FACTOR.IN TSMS] Dispatching SMS text message to ${phone}...`);
-    console.log(`📋 [DLT TEMPLATE] Sender: "${senderId}" | Template: "${templateName}" | OTP: [${otp}]`);
+    console.log(`📡 [2FACTOR.IN TSMS] Dispatching SMS text message to +91******${phone.slice(-4)}...`);
+    console.log(`📋 [DLT TEMPLATE] Sender: "${senderId}" | Template: "${templateName}"`);
 
     const messageContent = `Your verification code for login is ${otp}. Regards, Mirtha Technology.`;
     const payload = {

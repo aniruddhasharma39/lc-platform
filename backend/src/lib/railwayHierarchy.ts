@@ -27,18 +27,12 @@ export function isDeveloperUser(user: any): boolean {
     typeof user.role === 'string'
       ? user.role
       : user.role?.name || '';
-  const designation = user.designation || '';
   const r = roleName.trim().toLowerCase();
-  const d = designation.trim().toLowerCase();
   return (
     r === 'developer' ||
     r === 'admin' ||
     r === 'administrator' ||
-    r === 'system admin' ||
-    d === 'developer' ||
-    d === 'admin' ||
-    d === 'administrator' ||
-    d === 'system admin'
+    r === 'system admin'
   );
 }
 

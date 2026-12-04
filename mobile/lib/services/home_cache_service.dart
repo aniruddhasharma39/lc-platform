@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
+import 'api_client.dart';
 
 class HomeCacheData {
   final Map<String, dynamic> data;
@@ -228,7 +228,6 @@ class HomeCacheService {
 
     final headers = <String, String>{
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer $token',
     };
 
     // Use conditional HTTP validator (ETag) if available and not forced full reload or date rollover
@@ -237,10 +236,12 @@ class HomeCacheService {
     }
 
     try {
-      final res = await http.get(
-        Uri.parse('$baseUrl/lcgate/dashboard-summary'),
+      final res = await ApiClient.instance.get(
+        '$baseUrl/lcgate/dashboard-summary',
         headers: headers,
-      ).timeout(const Duration(seconds: 10));
+        fallbackToken: token,
+        timeout: const Duration(seconds: 10),
+      );
 
       if (res.statusCode == 304 && cached != null) {
         // Data has not changed! Server returned 0-byte payload

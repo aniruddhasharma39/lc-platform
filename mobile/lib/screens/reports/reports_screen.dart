@@ -7,6 +7,7 @@ import '../../config.dart';
 import '../../main.dart';
 import '../../utils/app_feedback.dart';
 import '../../utils/user_utils.dart';
+import '../../services/api_client.dart';
 import '../../services/reports_cache_service.dart';
 import '../../utils/file_download_helper.dart';
 
@@ -286,7 +287,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     setState(() => _isLoadingDeviceMapping = true);
     try {
       final uri = Uri.parse('$baseUrl/reports/device-mapping');
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 35),
+      );
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _deviceMappingData = json.decode(res.body);
@@ -317,10 +323,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         queryParams['gateIds'] = 'all';
       }
       final uri = Uri.parse('$baseUrl/reports/count').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $_token',
-      }).timeout(const Duration(seconds: 35));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 35),
+      );
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _countAnalytics = json.decode(res.body);
@@ -348,10 +356,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         queryParams['gateIds'] = 'all';
       }
       final uri = Uri.parse('$baseUrl/reports/holistic').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $_token',
-      }).timeout(const Duration(seconds: 35));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 35),
+      );
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _holisticAnalytics = json.decode(res.body);
@@ -388,7 +398,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       }
 
       final uri = Uri.parse('$baseUrl/reports/cycle-analytics').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 90));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 90),
+      );
 
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -619,13 +634,18 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       if (_searchQuery.trim().isNotEmpty) queryParams['search'] = _searchQuery.trim();
 
       final uri = Uri.parse('$baseUrl/reports/records').replace(queryParameters: queryParams);
-      final headers = Map<String, String>.from(_headers);
+      final headers = <String, String>{'Content-Type': 'application/json'};
       final etagToSend = cached?.etag ?? _cachedEtag;
       if (etagToSend != null && !forceReload) {
         headers['If-None-Match'] = etagToSend;
       }
 
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 35));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: headers,
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 35),
+      );
 
       if (res.statusCode == 304 && cached != null) {
         await ReportsCacheService.instance.touchVerified(_userId, params, newEtag: res.headers['etag']);
@@ -715,7 +735,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         if (_searchQuery.trim().isNotEmpty) queryParams['search'] = _searchQuery.trim();
 
         final uri = Uri.parse('$baseUrl/reports/records/changes').replace(queryParameters: queryParams);
-        final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 90));
+        final res = await ApiClient.instance.get(
+          uri.toString(),
+          headers: const {'Content-Type': 'application/json'},
+          fallbackToken: _token,
+          timeout: const Duration(seconds: 90),
+        );
 
         if (res.statusCode != 200) {
           if (mounted) setState(() => _syncStatus = 'outdated');
@@ -945,13 +970,8 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     required String selectedFormat,
     required Set<String> selectedCols,
   }) async {
-    if (parentCtx != null) {
-      try {
-        if (Navigator.of(parentCtx).canPop()) {
-          Navigator.of(parentCtx).pop();
-        }
-      } catch (_) {}
-    }
+    // Callers inside modal bottom sheets already close the sheet before invoking export;
+    // never pop `parentCtx` here as inline tab buttons pass the ReportsScreen context itself.
     if (selectedReportType == 'device_mapping' && !_isDeveloper) {
       AppFeedback.showError(context, 'Device Mapping export is restricted to Developer role.');
       return;
@@ -1099,7 +1119,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       if (_searchQuery.trim().isNotEmpty) queryParams['search'] = _searchQuery.trim();
 
       final uri = Uri.parse('$baseUrl/reports/export').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 90));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 90),
+      );
 
       progressTimer.cancel();
 
@@ -1510,7 +1535,9 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                                                   ? 'Scope: Executive hierarchy & gate performance summary'
                                                   : selectedCategory == 'device_mapping'
                                                       ? 'Scope: LC Gate & IoT device hardware mapping'
-                                                      : 'Events in range: ${_records.length}',
+                                                      : (_records.isNotEmpty
+                                                          ? 'Events in range: ${_records.length}'
+                                                          : 'Scope: Complete gate open/close event log'),
                                   style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                                 ),
                               ],
@@ -3233,7 +3260,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     label: const Text('Export Excel'),
                     onPressed: () {
                       _startExportWithProgress(
-                        parentCtx: context,
+                        parentCtx: null,
                         selectedReportType: 'device_mapping',
                         selectedFormat: 'xlsx',
                         selectedCols: {},
@@ -3253,7 +3280,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     label: const Text('Export PDF'),
                     onPressed: () {
                       _startExportWithProgress(
-                        parentCtx: context,
+                        parentCtx: null,
                         selectedReportType: 'device_mapping',
                         selectedFormat: 'pdf',
                         selectedCols: {},
@@ -3494,7 +3521,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         queryParams['gateIds'] = 'all';
       }
       final uri = Uri.parse('$baseUrl/reports/attendance').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 35),
+      );
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _attendanceData = json.decode(res.body);
@@ -3524,7 +3556,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         queryParams['gateIds'] = 'all';
       }
       final uri = Uri.parse('$baseUrl/reports/attendance-exceptions').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final res = await ApiClient.instance.get(
+        uri.toString(),
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 35),
+      );
       if (res.statusCode == 200 && mounted) {
         setState(() {
           _attendanceExceptionsData = json.decode(res.body);
@@ -3598,7 +3635,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     onPressed: () {
                       Navigator.pop(ctx);
                       _startExportWithProgress(
-                        parentCtx: context,
+                        parentCtx: null,
                         selectedReportType: reportType,
                         selectedFormat: 'xlsx',
                         selectedCols: {},
@@ -3621,7 +3658,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     onPressed: () {
                       Navigator.pop(ctx);
                       _startExportWithProgress(
-                        parentCtx: context,
+                        parentCtx: null,
                         selectedReportType: reportType,
                         selectedFormat: 'pdf',
                         selectedCols: {},
@@ -3967,7 +4004,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                       label: const Text('Export Excel'),
                       onPressed: () {
                         _startExportWithProgress(
-                          parentCtx: context,
+                          parentCtx: null,
                           selectedReportType: 'attendance',
                           selectedFormat: 'xlsx',
                           selectedCols: {},
@@ -3990,7 +4027,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                       label: const Text('Export PDF'),
                       onPressed: () {
                         _startExportWithProgress(
-                          parentCtx: context,
+                          parentCtx: null,
                           selectedReportType: 'attendance',
                           selectedFormat: 'pdf',
                           selectedCols: {},
@@ -4410,7 +4447,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                       label: const Text('Export Audit Excel'),
                       onPressed: () {
                         _startExportWithProgress(
-                          parentCtx: context,
+                          parentCtx: null,
                           selectedReportType: 'attendance_exception',
                           selectedFormat: 'xlsx',
                           selectedCols: {},
@@ -4433,7 +4470,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                       label: const Text('Export Audit PDF'),
                       onPressed: () {
                         _startExportWithProgress(
-                          parentCtx: context,
+                          parentCtx: null,
                           selectedReportType: 'attendance_exception',
                           selectedFormat: 'pdf',
                           selectedCols: {},

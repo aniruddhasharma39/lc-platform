@@ -848,6 +848,13 @@ router.post('/:id/unassign-device', authenticate, requireModule('cluster'), asyn
 
     const dev = await prisma.deviceRegistry.findUnique({ where: { id: Number(deviceId) } });
     if (!dev) return res.status(404).json({ error: 'Device not found in registry' });
+    if (dev.gateId && dev.gateId !== gateId) {
+      if (!(await ensureGateAccess(req, res, dev.gateId))) return;
+      return res.status(400).json({ error: 'Device is assigned to a different LC Gate' });
+    }
+    if (!dev.gateId) {
+      return res.status(400).json({ error: 'Device is not currently assigned to this LC Gate' });
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
       // Remove/tombstone operational events tied to the detached Thing/Master on this gate

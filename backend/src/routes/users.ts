@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
@@ -20,6 +21,12 @@ import { sendRegistrationApprovalEmail, sendRegistrationRejectionEmail } from '.
 import { getExamCompliance } from './roster';
 
 const router = Router();
+
+function sanitizeUser<T extends Record<string, any>>(u: T): Omit<T, 'passwordHash' | 'faceId' | 'faceImageKey' | 'fcmToken'> {
+  if (!u || typeof u !== 'object') return u;
+  const { passwordHash, faceId, faceImageKey, fcmToken, ...safe } = u;
+  return safe;
+}
 
 router.use(authenticate);
 
@@ -159,7 +166,7 @@ router.get('/', requireModule('manage-users'), async (req: any, res, next) => {
         reqStationIds = [r.stationId];
       }
 
-      visiblePendingRequests.push({
+      visiblePendingRequests.push(sanitizeUser({
         ...r,
         department: r.department || reqData.department,
         designation: r.designation || reqData.designation,
@@ -181,10 +188,10 @@ router.get('/', requireModule('manage-users'), async (req: any, res, next) => {
         allowedRoleNames: getAllowedRoleNamesForApprover(viewer),
         pmeStatus: getExamCompliance(r.pmeExpiryDate),
         rcStatus: getExamCompliance(r.rcExpiryDate),
-      });
+      }));
     }
     
-    const enrichedUsers = users.map(u => ({
+    const enrichedUsers = users.map(u => sanitizeUser({
       ...u,
       pmeStatus: getExamCompliance(u.pmeExpiryDate),
       rcStatus: getExamCompliance(u.rcExpiryDate),
@@ -429,7 +436,7 @@ router.put('/request/:id/approve', requireModule('manage-users'), async (req: an
             ? (formData.password.trim().startsWith('$2')
                 ? formData.password.trim()
                 : await bcrypt.hash(formData.password.trim(), 10))
-            : await bcrypt.hash('123456', 10),
+            : await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10),
           status: 'APPROVED',
           pmeDate: request.pmeDate || (formData.pmeDate ? new Date(formData.pmeDate) : null),
           pmeExpiryDate: request.pmeExpiryDate || (formData.pmeExpiryDate ? new Date(formData.pmeExpiryDate) : null),
@@ -500,7 +507,7 @@ router.put('/request/:id/approve', requireModule('manage-users'), async (req: an
       },
     });
 
-    res.json(user);
+    res.json(sanitizeUser(user));
   } catch (error) {
     next(error);
   }
@@ -702,7 +709,7 @@ router.put('/:id/deactivate', requireModule('manage-users'), async (req: any, re
       },
     });
 
-    res.json(user);
+    res.json(sanitizeUser(user));
   } catch (error) {
     next(error);
   }
@@ -742,7 +749,7 @@ router.put('/:id/reactivate', requireModule('manage-users'), async (req: any, re
       },
     });
 
-    res.json(user);
+    res.json(sanitizeUser(user));
   } catch (error) {
     next(error);
   }
@@ -790,7 +797,7 @@ router.put('/:id/railway-mapping', requireModule('manage-users'), async (req: an
     clusterCacheManager.invalidateUser(id);
     await bumpDirectoryRevision([], true);
 
-    res.json(updated);
+    res.json(sanitizeUser(updated));
   } catch (error) {
     next(error);
   }

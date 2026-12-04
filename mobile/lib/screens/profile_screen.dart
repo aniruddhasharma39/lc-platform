@@ -335,6 +335,265 @@ class _ProfileScreenState extends State<ProfileScreen> {
     });
   }
 
+  bool get _isSafetyFieldStaff {
+    final roleStr = (_profile['role'] ?? '').toString().toLowerCase();
+    final desigStr = (_profile['designation'] ?? '').toString().toLowerCase();
+    return roleStr.contains('gateman') ||
+        roleStr.contains('restkeeper') ||
+        desigStr.contains('gateman') ||
+        desigStr.contains('restkeeper');
+  }
+
+  DateTime? _parseDate(dynamic val) {
+    if (val == null) return null;
+    final s = val.toString().trim();
+    if (s.isEmpty || s == 'null') return null;
+    return DateTime.tryParse(s);
+  }
+
+  String _formatDateLabel(dynamic val) {
+    final dt = _parseDate(val);
+    if (dt == null) return 'Not Set';
+    final d = dt.toLocal();
+    return '${d.day.toString().padLeft(2, '0')}-${d.month.toString().padLeft(2, '0')}-${d.year}';
+  }
+
+  String _toIsoDate(DateTime dt) {
+    return '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+  }
+
+  Widget _buildQualificationBadge(String status) {
+    Color bg;
+    Color fg;
+    String label;
+    switch (status.toUpperCase()) {
+      case 'VALID':
+        bg = const Color(0xFFDCFCE7);
+        fg = const Color(0xFF15803D);
+        label = 'VALID';
+        break;
+      case 'DUE_SOON':
+        bg = const Color(0xFFFEF3C7);
+        fg = const Color(0xFFB45309);
+        label = 'DUE SOON';
+        break;
+      case 'EXPIRED':
+        bg = const Color(0xFFFEE2E2);
+        fg = const Color(0xFFB91C1C);
+        label = 'EXPIRED';
+        break;
+      default:
+        bg = const Color(0xFFF1F5F9);
+        fg = const Color(0xFF475569);
+        label = 'NOT SET';
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+      child: Text(label, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: fg)),
+    );
+  }
+
+  Future<void> _showEditQualificationsDialog() async {
+    DateTime? pmeDate = _parseDate(_profile['pmeDate']);
+    DateTime? pmeExpiry = _parseDate(_profile['pmeExpiryDate']);
+    DateTime? rcDate = _parseDate(_profile['rcDate']);
+    DateTime? rcExpiry = _parseDate(_profile['rcExpiryDate']);
+    final pmeCertCtrl = TextEditingController(text: (_profile['pmeCertificateNo'] ?? '').toString());
+    final rcInstCtrl = TextEditingController(text: (_profile['rcInstitute'] ?? '').toString());
+    bool isSaving = false;
+    String? inlineError;
+
+    Future<void> pickDate({
+      required BuildContext dialogCtx,
+      required DateTime? initial,
+      required void Function(DateTime) onPicked,
+      required void Function(void Function()) setDialogState,
+    }) async {
+      final now = DateTime.now();
+      final picked = await showDatePicker(
+        context: dialogCtx,
+        initialDate: initial ?? now,
+        firstDate: DateTime(1990),
+        lastDate: DateTime(now.year + 25),
+      );
+      if (picked != null) {
+        setDialogState(() {
+          onPicked(picked);
+          inlineError = null;
+        });
+      }
+    }
+
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            Widget dateTile(String label, DateTime? value, VoidCallback onTap) {
+              return InkWell(
+                onTap: isSaving ? null : onTap,
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey.shade400),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                          const SizedBox(height: 2),
+                          Text(
+                            value == null ? 'Select date' : _formatDateLabel(value.toIso8601String()),
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: value == null ? FontWeight.normal : FontWeight.w600,
+                              color: value == null ? Colors.grey.shade500 : const Color(0xFF0F172A),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Icon(Icons.calendar_today_outlined, size: 18, color: AppColors.primary),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              title: const Text('Update PME & RC', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('PME (Periodical Medical Exam)', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppColors.primary)),
+                    const SizedBox(height: 8),
+                    dateTile('PME Date', pmeDate, () => pickDate(dialogCtx: ctx, initial: pmeDate, onPicked: (d) => pmeDate = d, setDialogState: setDialogState)),
+                    const SizedBox(height: 8),
+                    dateTile('PME Expiry Date', pmeExpiry, () => pickDate(dialogCtx: ctx, initial: pmeExpiry, onPicked: (d) => pmeExpiry = d, setDialogState: setDialogState)),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: pmeCertCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'PME Certificate / Memo No. (Optional)',
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('RC (Refresher Course)', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppColors.primary)),
+                    const SizedBox(height: 8),
+                    dateTile('RC Date', rcDate, () => pickDate(dialogCtx: ctx, initial: rcDate, onPicked: (d) => rcDate = d, setDialogState: setDialogState)),
+                    const SizedBox(height: 8),
+                    dateTile('RC Expiry Date', rcExpiry, () => pickDate(dialogCtx: ctx, initial: rcExpiry, onPicked: (d) => rcExpiry = d, setDialogState: setDialogState)),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: rcInstCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Training Institute (Optional)',
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    if (inlineError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(inlineError!, style: const TextStyle(fontSize: 12, color: Colors.red)),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          if (pmeDate != null && pmeExpiry != null && pmeExpiry!.isBefore(pmeDate!)) {
+                            setDialogState(() => inlineError = 'PME Expiry Date cannot be before PME Date.');
+                            return;
+                          }
+                          if (rcDate != null && rcExpiry != null && rcExpiry!.isBefore(rcDate!)) {
+                            setDialogState(() => inlineError = 'RC Expiry Date cannot be before RC Date.');
+                            return;
+                          }
+                          setDialogState(() {
+                            isSaving = true;
+                            inlineError = null;
+                          });
+                          try {
+                            final prefs = await SharedPreferences.getInstance();
+                            final token = prefs.getString('token') ?? '';
+                            final res = await http.patch(
+                              Uri.parse('$baseUrl/auth/me/qualifications'),
+                              headers: {
+                                'Authorization': 'Bearer $token',
+                                'Content-Type': 'application/json',
+                              },
+                              body: json.encode({
+                                'pmeDate': pmeDate != null ? _toIsoDate(pmeDate!) : null,
+                                'pmeExpiryDate': pmeExpiry != null ? _toIsoDate(pmeExpiry!) : null,
+                                'pmeCertificateNo': pmeCertCtrl.text.trim(),
+                                'rcDate': rcDate != null ? _toIsoDate(rcDate!) : null,
+                                'rcExpiryDate': rcExpiry != null ? _toIsoDate(rcExpiry!) : null,
+                                'rcInstitute': rcInstCtrl.text.trim(),
+                              }),
+                            );
+                            final data = json.decode(res.body);
+                            if (res.statusCode == 200) {
+                              if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                              if (mounted) {
+                                setState(() {
+                                  _profile['pmeDate'] = data['pmeDate'];
+                                  _profile['pmeExpiryDate'] = data['pmeExpiryDate'];
+                                  _profile['pmeCertificateNo'] = data['pmeCertificateNo'];
+                                  _profile['pmeStatus'] = data['pmeStatus'];
+                                  _profile['rcDate'] = data['rcDate'];
+                                  _profile['rcExpiryDate'] = data['rcExpiryDate'];
+                                  _profile['rcInstitute'] = data['rcInstitute'];
+                                  _profile['rcStatus'] = data['rcStatus'];
+                                });
+                                AppFeedback.showSuccess(context, 'PME & RC details updated.');
+                              }
+                            } else {
+                              setDialogState(() {
+                                isSaving = false;
+                                inlineError = (data is Map && data['error'] != null)
+                                    ? data['error'].toString()
+                                    : 'Failed to update (${res.statusCode}).';
+                              });
+                            }
+                          } catch (_) {
+                            setDialogState(() {
+                              isSaving = false;
+                              inlineError = 'Network error. Please try again.';
+                            });
+                          }
+                        },
+                  child: Text(isSaving ? 'Saving...' : 'Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    ).whenComplete(() {
+      pmeCertCtrl.dispose();
+      rcInstCtrl.dispose();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final fullName = _profile['fullName'] ?? 'User';
@@ -620,6 +879,78 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               const SizedBox(height: 20),
             ],
+              if (_isSafetyFieldStaff) ...[
+                Card(
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(color: Colors.grey.shade300),
+                  ),
+                  color: Colors.white,
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Expanded(
+                              child: Row(
+                                children: [
+                                  Icon(Icons.medical_services_outlined, color: AppColors.primary, size: 20),
+                                  SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      'PME & RC Qualifications',
+                                      style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold, color: AppColors.primary),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _showEditQualificationsDialog,
+                              icon: const Icon(Icons.edit_outlined, size: 16),
+                              label: const Text('Update', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 20),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('PME (Medical)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                            _buildQualificationBadge((_profile['pmeStatus'] ?? 'NOT_SET').toString()),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Exam: ${_formatDateLabel(_profile['pmeDate'])}  •  Expiry: ${_formatDateLabel(_profile['pmeExpiryDate'])}'
+                          '${(_profile['pmeCertificateNo'] ?? '').toString().trim().isNotEmpty ? '  •  Memo: ${_profile['pmeCertificateNo']}' : ''}',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('RC (Refresher Course)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                            _buildQualificationBadge((_profile['rcStatus'] ?? 'NOT_SET').toString()),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Course: ${_formatDateLabel(_profile['rcDate'])}  •  Expiry: ${_formatDateLabel(_profile['rcExpiryDate'])}'
+                          '${(_profile['rcInstitute'] ?? '').toString().trim().isNotEmpty ? '  •  ${_profile['rcInstitute']}' : ''}',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ],
               // Account Security / Change Password Card (Always visible)
               Card(
                 elevation: 1,

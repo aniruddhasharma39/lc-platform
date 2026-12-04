@@ -1,10 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:convert';
 import '../config.dart';
 
 @pragma('vm:entry-point')
@@ -19,6 +20,10 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 class PushNotificationService {
   static final FirebaseMessaging _fcm = FirebaseMessaging.instance;
   static final FlutterLocalNotificationsPlugin _localNotifications = FlutterLocalNotificationsPlugin();
+  static final StreamController<Map<String, dynamic>> _foregroundAlertController =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  static Stream<Map<String, dynamic>> get onForegroundAlert => _foregroundAlertController.stream;
 
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
     'lc_gate_alerts',
@@ -64,6 +69,7 @@ class PushNotificationService {
 
       // 3. Foreground notifications listener
       FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+        _foregroundAlertController.add(Map<String, dynamic>.from(message.data));
         final notification = message.notification;
         if (notification != null) {
           final gateId = int.tryParse(message.data['gateId'] ?? '') ?? 1001;

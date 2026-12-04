@@ -9,6 +9,7 @@ import 'railway_data.dart';
 import 'evidence_checklist_screen.dart';
 import 'upload_evidence_screen.dart';
 import '../../config.dart';
+import '../../services/api_client.dart';
 import '../../main.dart';
 import '../../utils/app_feedback.dart';
 import '../../utils/user_utils.dart';
@@ -423,9 +424,19 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
     }
 
     List<StationReference> stations = RailwayData.stationsForDivision(selectedDivision);
-    String? selectedStationCode = gate['station']?['code'] ?? gate['stationCode'];
-    if (selectedStationCode != null && !stations.any((s) => s.code == selectedStationCode)) {
+    String? selectedStationCode = (gate['station']?['code'] ?? gate['stationCode'])?.toString();
+    if (selectedStationCode != null && selectedStationCode.trim().isEmpty) {
       selectedStationCode = null;
+    }
+    String? selectedStationName = (gate['station']?['name'] ?? gate['stationName'])?.toString();
+    if (selectedStationName != null && selectedStationName.trim().isEmpty) {
+      selectedStationName = null;
+    }
+    if (selectedStationCode != null && selectedStationName == null) {
+      selectedStationName = stations
+          .cast<StationReference?>()
+          .firstWhere((s) => s?.code == selectedStationCode, orElse: () => null)
+          ?.name;
     }
 
     bool isSubmitting = false;
@@ -481,6 +492,7 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                           selectedDivision = divisions.isNotEmpty ? divisions.first : '';
                           stations = RailwayData.stationsForDivision(selectedDivision);
                           selectedStationCode = null;
+                          selectedStationName = null;
                         });
                       }
                     },
@@ -497,6 +509,7 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                           selectedDivision = val;
                           stations = RailwayData.stationsForDivision(selectedDivision);
                           selectedStationCode = null;
+                          selectedStationName = null;
                         });
                       }
                     },
@@ -516,6 +529,7 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                             if (picked != null) {
                               setModalState(() {
                                 selectedStationCode = picked.code;
+                                selectedStationName = picked.name;
                               });
                             }
                           },
@@ -527,12 +541,19 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                         suffixIcon: selectedStationCode != null
                             ? IconButton(
                                 icon: const Icon(Icons.clear, size: 16),
-                                onPressed: () => setModalState(() => selectedStationCode = null),
+                                onPressed: () => setModalState(() {
+                                  selectedStationCode = null;
+                                  selectedStationName = null;
+                                }),
                               )
                             : const Icon(Icons.arrow_drop_down),
                       ),
                       child: Text(
-                        selectedStationCode != null ? selectedStationCode! : 'Tap to search stations...',
+                        selectedStationCode != null
+                            ? (selectedStationName != null && selectedStationName!.isNotEmpty
+                                ? '$selectedStationName ($selectedStationCode)'
+                                : selectedStationCode!)
+                            : 'Tap to search stations...',
                         style: TextStyle(
                           fontSize: 12,
                           color: selectedStationCode != null ? const Color(0xFF0F172A) : Colors.grey,
@@ -668,6 +689,7 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                     (s) => s?.code == selectedStationCode,
                     orElse: () => null,
                   );
+                  final resolvedStationName = selectedStationName ?? stObj?.name;
 
                   final latVal = double.tryParse(latCtrl.text.trim());
                   final lngVal = double.tryParse(lngCtrl.text.trim());
@@ -679,18 +701,16 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                     'division': selectedDivision,
                     if (selectedStationCode == null) 'stationId': null,
                     'stationCode': selectedStationCode,
-                    'stationName': stObj?.name,
+                    'stationName': resolvedStationName,
                     'latitude': latVal,
                     'longitude': lngVal,
                   };
 
-                  final res = await http.put(
-                    Uri.parse('$baseUrl/lcgate/${gate['id']}'),
-                    headers: {
-                      'Content-Type': 'application/json',
-                      'Authorization': 'Bearer ${widget.token}',
-                    },
+                  final res = await ApiClient.instance.put(
+                    '$baseUrl/lcgate/${gate['id']}',
+                    headers: const {'Content-Type': 'application/json'},
                     body: json.encode(body),
+                    fallbackToken: widget.token,
                   );
 
                   if (res.statusCode == 200) {

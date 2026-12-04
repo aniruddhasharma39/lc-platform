@@ -72,6 +72,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   String _error = '';
   bool _success = false;
   String _liveFormId = '1';
+  bool _hasLoadedLiveForm = false;
 
   @override
   void initState() {
@@ -87,7 +88,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         if (data is Map && data['id'] != null && mounted) {
-          setState(() => _liveFormId = data['id'].toString());
+          setState(() {
+            _liveFormId = data['id'].toString();
+            _hasLoadedLiveForm = true;
+          });
         }
       }
     } catch (_) {}
@@ -739,6 +743,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (_selectedZone != null) request.fields['zone'] = _selectedZone!;
       request.fields['division'] = _isZonalLevel ? (_selectedDivision ?? 'All Divisions') : (_selectedDivision ?? '');
       if (primaryStationId != null) request.fields['stationId'] = primaryStationId.toString();
+      if (!_hasLoadedLiveForm) {
+        await _fetchLiveForm();
+      }
       request.fields['declarationConfirmed'] = 'true';
       request.fields['formId'] = _liveFormId;
 
@@ -757,8 +764,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
         request.fields['rcInstitute'] = _rcInstituteCtrl.text.trim();
       }
 
-      for (final gid in _selectedGateIds) {
-        request.fields['gateIds'] = gid.toString();
+      if (_selectedGateIds.isNotEmpty) {
+        request.fields['gateIds'] = json.encode(_selectedGateIds.toList());
       }
 
       if (_idCardFile != null) {

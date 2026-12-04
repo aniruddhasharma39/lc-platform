@@ -1608,7 +1608,7 @@ const recordEventSchema = z.object({
   remarks: z.string().optional()
 });
 
-router.post('/events', requireModule('reports'), async (req: AuthRequest, res, next) => {
+router.post('/events', requireModule('reports'), requireAdmin, async (req: AuthRequest, res, next) => {
   try {
     const data = recordEventSchema.parse(req.body);
 
@@ -1652,7 +1652,7 @@ router.post('/events', requireModule('reports'), async (req: AuthRequest, res, n
  * PUT /api/v1/reports/events/:id
  * Administrative operational event correction
  */
-router.put('/events/:id', requireModule('reports'), async (req: AuthRequest, res, next) => {
+router.put('/events/:id', requireModule('reports'), requireAdmin, async (req: AuthRequest, res, next) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid event ID' });
@@ -1662,11 +1662,20 @@ router.put('/events/:id', requireModule('reports'), async (req: AuthRequest, res
     if (!(await ensureGateAccess(req, res, existing.gateId))) return;
 
     const { status, closedAt, openedAt, remarks, trainNumber } = req.body;
+    const parsedOpened = openedAt !== undefined ? new Date(openedAt) : existing.openedAt;
+    if (isNaN(parsedOpened.getTime())) {
+      return res.status(400).json({ error: 'Invalid openedAt timestamp' });
+    }
+    const parsedClosed =
+      closedAt === null ? null : (closedAt !== undefined ? new Date(closedAt) : existing.closedAt);
+    if (parsedClosed !== null && isNaN(parsedClosed.getTime())) {
+      return res.status(400).json({ error: 'Invalid closedAt timestamp' });
+    }
 
     const updatedEvent = await prisma.$transaction(async (tx) => {
-      const newOpened = openedAt ? new Date(openedAt) : existing.openedAt;
+      const newOpened = parsedOpened;
       // Bug 3.2 fix: handle explicit closedAt: null so events can be reopened
-      const newClosed = closedAt === null ? null : (closedAt ? new Date(closedAt) : existing.closedAt);
+      const newClosed = parsedClosed;
       let durationSeconds: number | null = closedAt === null ? null : existing.durationSeconds;
       if (newClosed) {
         durationSeconds = Math.max(0, Math.round((newClosed.getTime() - newOpened.getTime()) / 1000));
@@ -1698,7 +1707,7 @@ router.put('/events/:id', requireModule('reports'), async (req: AuthRequest, res
  * DELETE /api/v1/reports/events/:id
  * Single operational event deletion with tombstone logging & revision bump
  */
-router.delete('/events/:id', requireModule('reports'), async (req: AuthRequest, res, next) => {
+router.delete('/events/:id', requireModule('reports'), requireAdmin, async (req: AuthRequest, res, next) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid event ID' });
@@ -1718,7 +1727,7 @@ router.delete('/events/:id', requireModule('reports'), async (req: AuthRequest, 
  * POST /api/v1/reports/events/batch-delete
  * Bulk operational event deletion with tombstone logging & revision bump
  */
-router.post('/events/batch-delete', requireModule('reports'), async (req: AuthRequest, res, next) => {
+router.post('/events/batch-delete', requireModule('reports'), requireAdmin, async (req: AuthRequest, res, next) => {
   try {
     const { eventIds } = req.body;
     if (!Array.isArray(eventIds) || eventIds.length === 0) {

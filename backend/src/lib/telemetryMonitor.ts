@@ -1,5 +1,5 @@
 import { prisma } from './prisma';
-import { checkAndDispatchGateStateAlert } from './gateAlertSms';
+import { checkAndDispatchGateStateAlert, setGatePendingCloseWindow } from './gateAlertSms';
 import { broadcastDeviceTelemetryUpdate, broadcastGateTelemetry } from './telemetryWs';
 import { bumpReportRevisionInTx, recordEventChangeInTx } from './reportRevisionManager';
 import { bumpDirectoryRevision } from './revisionManager';
@@ -16,6 +16,7 @@ export const MIN_VALID_CYCLE_SECONDS = 90;   // 1.5-minute (90s) minimum valid o
 export const FLICKER_MERGE_GAP_SECONDS = 30; // Brief <= 30s CLOSED dips merge back into ongoing OPEN cycle
 let lastProcessedId = 0;
 const lastKnownState = new Map<string, 'OPEN' | 'CLOSED'>();
+const pendingCloseTimers = new Map<string, { timer: NodeJS.Timeout; closedAt: Date }>();
 let isPolling = false;
 
 export const parseGateStateFromPayload = parseBarrierStateFromPayload;
@@ -95,8 +96,18 @@ export async function recordGateTelemetryTransition(params: {
 
     // Scope active open cycle matching by exact masterId (or null for gate-level) so multiple masters never collide
     const masterWhere = targetMasterId ? { masterId: targetMasterId } : { masterId: null };
+    const debounceKey = `${targetGateId}_${targetMasterId ?? 'gate'}`;
 
     if (newState === 'OPEN') {
+      // Cancel any pending 30s CLOSED confirmation if sensor bounced back OPEN within 30s
+      const pending = pendingCloseTimers.get(debounceKey);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingCloseTimers.delete(debounceKey);
+        setGatePendingCloseWindow(debounceKey, targetGateId, null);
+        console.log(`🔄 [REPORTS] Cancelled pending close for Gate #${targetGateId} (${thingName}) — bounced back OPEN within ${FLICKER_MERGE_GAP_SECONDS}s`);
+      }
+
       // Check if this specific Master Unit already has an open event that hasn't closed yet
       const existingOpen = await prisma.lCGateEvent.findFirst({
         where: {
@@ -172,27 +183,60 @@ export async function recordGateTelemetryTransition(params: {
       });
 
       if (openEvent) {
-        const durationSeconds = Math.max(0, Math.round((timestamp.getTime() - openEvent.openedAt.getTime()) / 1000));
-        const finalStatus = durationSeconds > 900 ? 'EXTENDED_DELAY' : 'CLOSED';
+        // Already debouncing this close? Keep the original closedAt timestamp and don't reset timer
+        if (pendingCloseTimers.has(debounceKey)) {
+          return openEvent;
+        }
 
-        return await prisma.$transaction(async (tx) => {
-          const updated = await tx.lCGateEvent.update({
-            where: { id: openEvent.id },
-            data: {
-              closedAt: timestamp,
-              durationSeconds,
-              status: finalStatus,
-              closedBy: 'Automated',
-              masterId: openEvent.masterId ?? targetMasterId,
-              masterSerial: openEvent.masterSerial ?? targetMasterSerial,
-              thingName: openEvent.thingName ?? thingName,
-              remarks: openEvent.remarks ? `${openEvent.remarks} | Closed via IoT Telemetry` : `Closed via IoT Telemetry`
+        const closeTimestamp = timestamp;
+        console.log(`⏳ [REPORTS] Holding CLOSED transition for Gate #${targetGateId} (${thingName}, Event #${openEvent.id}) for ${FLICKER_MERGE_GAP_SECONDS}s to suppress sensor chatter...`);
+
+        const timer = setTimeout(async () => {
+          pendingCloseTimers.delete(debounceKey);
+          try {
+            const currentOpen = await prisma.lCGateEvent.findUnique({ where: { id: openEvent.id } });
+            if (!currentOpen || currentOpen.status !== 'OPEN' || currentOpen.closedAt !== null) {
+              return;
             }
-          });
-          await recordEventChangeInTx(tx, updated, 'UPDATE');
-          console.log(`📊 [REPORTS] Updated CLOSED event #${updated.id} for Gate #${targetGateId} / Master ${targetMasterSerial || thingName}, duration: ${durationSeconds}s`);
-          return updated;
-        });
+            const durationSeconds = Math.max(0, Math.round((closeTimestamp.getTime() - currentOpen.openedAt.getTime()) / 1000));
+            const finalStatus = durationSeconds > 900 ? 'EXTENDED_DELAY' : 'CLOSED';
+
+            await prisma.$transaction(async (tx) => {
+              const updated = await tx.lCGateEvent.update({
+                where: { id: currentOpen.id },
+                data: {
+                  closedAt: closeTimestamp,
+                  durationSeconds,
+                  status: finalStatus,
+                  closedBy: 'Automated',
+                  masterId: currentOpen.masterId ?? targetMasterId,
+                  masterSerial: currentOpen.masterSerial ?? targetMasterSerial,
+                  thingName: currentOpen.thingName ?? thingName,
+                  remarks: currentOpen.remarks ? `${currentOpen.remarks} | Closed via IoT Telemetry` : `Closed via IoT Telemetry`
+                }
+              });
+              await recordEventChangeInTx(tx, updated, 'UPDATE');
+              console.log(`📊 [REPORTS] Confirmed CLOSED event #${updated.id} for Gate #${targetGateId} / Master ${targetMasterSerial || thingName}, duration: ${durationSeconds}s`);
+            });
+
+            await prisma.deviceRegistry.updateMany({
+              where: { thingName },
+              data: { barrierState: 'CLOSED' },
+            }).catch(() => {});
+
+            if (targetGateId) {
+              broadcastGateTelemetry(targetGateId).catch(console.warn);
+            }
+          } catch (err: any) {
+            console.error(`❌ [REPORTS] Error committing confirmed CLOSED for Gate #${targetGateId}:`, err?.message || err);
+          } finally {
+            setGatePendingCloseWindow(debounceKey, targetGateId, null);
+          }
+        }, FLICKER_MERGE_GAP_SECONDS * 1000);
+
+        pendingCloseTimers.set(debounceKey, { timer, closedAt: closeTimestamp });
+        setGatePendingCloseWindow(debounceKey, targetGateId, closeTimestamp, FLICKER_MERGE_GAP_SECONDS * 1000);
+        return openEvent;
       } else {
         // First telemetry state seen on boot/cold-start is CLOSED with no prior OPEN cycle:
         // do NOT fabricate a synthetic 180s cycle; wait for a real OPEN -> CLOSED transition.
@@ -466,12 +510,18 @@ export async function pollTelemetryTransitions() {
         if (device) {
           const currentSeenMs = device.lastSeenAt ? new Date(device.lastSeenAt).getTime() : 0;
           const nextSeenAt = packetTime.getTime() > currentSeenMs ? packetTime : (device.lastSeenAt || packetTime);
+          const debounceKey = device.gateId ? `${device.gateId}_${device.masterId ?? 'gate'}` : '';
+          const keepOpenWhileConfirmingClose =
+            currentState === 'CLOSED' &&
+            debounceKey !== '' &&
+            (pendingCloseTimers.has(debounceKey) ||
+              (prevState === 'OPEN' && normalizeBarrierStateColumn(device.barrierState) === 'OPEN'));
           await prisma.deviceRegistry.update({
             where: { id: device.id },
             data: {
               connectivityStatus: 'ONLINE',
               lastSeenAt: nextSeenAt,
-              barrierState: currentState,
+              ...(keepOpenWhileConfirmingClose ? {} : { barrierState: currentState }),
               lastTelemetryAt: packetTime,
               lastTelemetryId: record.id,
             },
@@ -508,7 +558,7 @@ export async function pollTelemetryTransitions() {
               thingName,
               serialNumber: device?.serialNumber || thingName,
               newState: currentState,
-              timestamp: packetTime,
+              timestamp: recordedEvent?.openedAt ? new Date(recordedEvent.openedAt) : packetTime,
               eventId: recordedEvent?.id ?? null,
             }).catch(err => console.error('Error dispatching alert from telemetry monitor:', err));
           }

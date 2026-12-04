@@ -534,6 +534,15 @@ export async function getAttendanceExceptionReportData(
   };
 
   buildHierarchyWhereClause(requestingUser, rosterWhere);
+  // GateDutyRoster uses gatemanUserId/activeGatemanUserId instead of userId
+  if (rosterWhere.userId !== undefined) {
+    const selfUserId = rosterWhere.userId;
+    delete rosterWhere.userId;
+    rosterWhere.OR = [
+      { activeGatemanUserId: selfUserId },
+      { activeGatemanUserId: null, gatemanUserId: selfUserId },
+    ];
+  }
   if (filter.stationId) rosterWhere.stationId = filter.stationId;
   if (filter.gateIds && filter.gateIds.length > 0) {
     rosterWhere.gateId = { in: filter.gateIds };

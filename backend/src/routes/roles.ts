@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
-import { authenticate, isDeveloperUser, requireModule } from '../middleware/auth';
+import { authenticate, isDeveloperUser, requireAdmin, requireModule } from '../middleware/auth';
 import { bumpDirectoryRevision } from '../lib/revisionManager';
 import { clusterCacheManager } from '../lib/clusterCacheManager';
 
@@ -29,7 +29,18 @@ router.get('/', async (req: any, res, next) => {
 });
 
 // Admin/Roles Manager only below
-router.use(requireModule('roles'));
+router.use(requireModule('roles'), requireAdmin);
+
+const RESERVED_ADMIN_ROLE_NAMES = new Set([
+  'developer',
+  'admin',
+  'administrator',
+  'system admin',
+]);
+
+function isReservedAdminRoleName(name: string): boolean {
+  return RESERVED_ADMIN_ROLE_NAMES.has(name.trim().toLowerCase());
+}
 
 const roleSchema = z.object({
   name: z.string().min(1),
@@ -39,6 +50,10 @@ const roleSchema = z.object({
 router.post('/', async (req, res, next) => {
   try {
     const data = roleSchema.parse(req.body);
+
+    if (isReservedAdminRoleName(data.name)) {
+      return res.status(403).json({ error: 'Cannot create a reserved administrative role' });
+    }
     
     // Check if role exists
     const existing = await prisma.role.findUnique({ where: { name: data.name } });
@@ -70,6 +85,9 @@ router.post('/', async (req, res, next) => {
 router.put('/:id', async (req, res, next) => {
   try {
     const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid role ID' });
+    }
     const data = roleSchema.parse(req.body);
 
     const role = await prisma.role.findUnique({ where: { id } });
@@ -77,27 +95,27 @@ router.put('/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Role not found' });
     }
     
-    if (role.name === 'Developer') {
-      return res.status(403).json({ error: 'Cannot modify Developer role' });
+    if (isReservedAdminRoleName(role.name) || isReservedAdminRoleName(data.name)) {
+      return res.status(403).json({ error: 'Cannot modify or rename to a reserved administrative role' });
     }
 
-    // Delete existing roleModules
-    await prisma.roleModule.deleteMany({
-      where: { roleId: id }
-    });
+    const updatedRole = await prisma.$transaction(async (tx) => {
+      await tx.roleModule.deleteMany({
+        where: { roleId: id }
+      });
 
-    // Create new roleModules
-    const updatedRole = await prisma.role.update({
-      where: { id },
-      data: {
-        name: data.name,
-        roleModules: {
-          create: data.moduleIds.map(modId => ({ moduleId: modId }))
+      return tx.role.update({
+        where: { id },
+        data: {
+          name: data.name,
+          roleModules: {
+            create: data.moduleIds.map(modId => ({ moduleId: modId }))
+          }
+        },
+        include: {
+          roleModules: { include: { module: true } }
         }
-      },
-      include: {
-        roleModules: { include: { module: true } }
-      }
+      });
     });
 
     await bumpDirectoryRevision([], true);
@@ -112,6 +130,9 @@ router.put('/:id', async (req, res, next) => {
 router.delete('/:id', async (req, res, next) => {
   try {
     const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid role ID' });
+    }
     
     const role = await prisma.role.findUnique({ 
       where: { id },
@@ -122,8 +143,8 @@ router.delete('/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Role not found' });
     }
     
-    if (role.name === 'Developer') {
-      return res.status(403).json({ error: 'Cannot delete Developer role' });
+    if (isReservedAdminRoleName(role.name)) {
+      return res.status(403).json({ error: 'Cannot delete a reserved administrative role' });
     }
 
     if (role._count.users > 0) {

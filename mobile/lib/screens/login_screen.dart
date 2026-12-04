@@ -178,6 +178,7 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
+      syncDynamicConfigIfNeeded();
       final res = await http.post(
         Uri.parse('$baseUrl/auth/login'),
         headers: {'Content-Type': 'application/json'},
@@ -253,6 +254,7 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _sendingOtp = true);
 
     try {
+      syncDynamicConfigIfNeeded();
       final res = await http.post(
         Uri.parse('$baseUrl/auth/otp/send'),
         headers: {'Content-Type': 'application/json'},
@@ -360,6 +362,7 @@ class _LoginScreenState extends State<LoginScreen> {
         payload['newPassword'] = _newPasswordCtrl.text.trim();
       }
 
+      syncDynamicConfigIfNeeded();
       final res = await http.post(
         Uri.parse('$baseUrl/auth/otp/verify'),
         headers: {'Content-Type': 'application/json'},

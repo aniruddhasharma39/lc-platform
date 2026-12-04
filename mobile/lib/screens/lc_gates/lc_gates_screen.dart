@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'dart:convert';
@@ -9,6 +8,7 @@ import '../../config.dart';
 import '../../main.dart';
 import '../../utils/app_feedback.dart';
 import '../../utils/user_utils.dart';
+import '../../services/api_client.dart';
 import '../../services/lc_gates_cache_service.dart';
 
 class LCGatesScreen extends StatefulWidget {
@@ -789,12 +789,10 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
       setState(() => _loadingTelemetry = true);
     }
     try {
-      final res = await http.get(
-        Uri.parse('$baseUrl/lcgate/$gateId/telemetry'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
+      final res = await ApiClient.instance.get(
+        '$baseUrl/lcgate/$gateId/telemetry',
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
       );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -1348,13 +1346,12 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
 
     setState(() => _pingingGateIds.add(gateId));
     try {
-      final res = await http.post(
-        Uri.parse('$baseUrl/lcgate/$gateId/health-check'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-          'Content-Type': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 10));
+      final res = await ApiClient.instance.post(
+        '$baseUrl/lcgate/$gateId/health-check',
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: _token,
+        timeout: const Duration(seconds: 10),
+      );
 
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -3375,13 +3372,13 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
       if (showToast && mounted) {
         setState(() => _isGateDetailRefreshing = true);
       }
-      final res = await http.get(
-        Uri.parse('$baseUrl/lcgate/$gateId?_t=${DateTime.now().millisecondsSinceEpoch}'),
-        headers: {
-          'Authorization': 'Bearer $_token',
+      final res = await ApiClient.instance.get(
+        '$baseUrl/lcgate/$gateId?_t=${DateTime.now().millisecondsSinceEpoch}',
+        headers: const {
           'Cache-Control': 'no-cache',
           'Pragma': 'no-cache',
         },
+        fallbackToken: _token,
       );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);

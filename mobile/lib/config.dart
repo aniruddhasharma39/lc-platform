@@ -5,13 +5,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const bool _useLocalBackend = bool.fromEnvironment('USE_LOCAL_BACKEND', defaultValue: false);
 const String _apiUrlOverride = String.fromEnvironment('API_BASE_URL');
-const String _defaultEc2BaseUrl = 'http://13.234.106.118:5000/api/v1';
-
-// Dynamic Firestore config REST endpoint
+const String _defaultProductionBaseUrl = String.fromEnvironment(
+  'DEFAULT_API_BASE_URL',
+  defaultValue: 'http://13.234.106.118:5000/api/v1',
+);
+// Dynamic Firestore config REST endpoint (sole source of production backend URL)
 const String _firestoreConfigUrl =
     'https://firestore.googleapis.com/v1/projects/lc-gate-management/databases/(default)/documents/app_config/server';
 
-String _dynamicBaseUrl = _defaultEc2BaseUrl;
+String _dynamicBaseUrl = _defaultProductionBaseUrl;
+bool _hasSyncedRemoteConfig = false;
+Future<void>? _syncInFlight;
+DateTime? _lastSyncAttempt;
 
 /// Active backend base URL.
 /// Dynamically resolved from Cloud Firestore and locally cached in SharedPreferences.
@@ -48,6 +53,8 @@ Future<void> initDynamicConfig() async {
     final cached = prefs.getString('cached_backend_base_url');
     if (cached != null && cached.trim().isNotEmpty) {
       _dynamicBaseUrl = cached.trim();
+    } else if (_dynamicBaseUrl.isEmpty) {
+      _dynamicBaseUrl = _defaultProductionBaseUrl;
     }
 
     // Fetch latest live config from Firestore REST endpoint
@@ -64,11 +71,30 @@ Future<void> initDynamicConfig() async {
             ? remoteValue.substring(0, remoteValue.length - 1)
             : remoteValue;
         _dynamicBaseUrl = cleanUrl;
+        _hasSyncedRemoteConfig = true;
         await prefs.setString('cached_backend_base_url', cleanUrl);
       }
     }
   } catch (e) {
     debugPrint('[DynamicConfig] Error syncing Firestore baseUrl (using cache/default): $e');
+  }
+}
+
+/// Re-attempts Firestore config sync if first launch happened offline.
+/// Coalesces concurrent calls and enforces a 30s cooldown after failures.
+Future<void> syncDynamicConfigIfNeeded({bool wait = false}) async {
+  if (_hasSyncedRemoteConfig || _apiUrlOverride.trim().isNotEmpty) return;
+  if (!kReleaseMode && _useLocalBackend) return;
+  final now = DateTime.now();
+  if (_lastSyncAttempt != null && now.difference(_lastSyncAttempt!).inSeconds < 30) {
+    return;
+  }
+  _lastSyncAttempt = now;
+  _syncInFlight ??= initDynamicConfig().whenComplete(() {
+    _syncInFlight = null;
+  });
+  if (wait) {
+    await _syncInFlight;
   }
 }
 
@@ -98,7 +124,7 @@ String resolveApiBaseUrl({
     }
     return 'http://localhost:5001/api/v1';
   }
-  return _defaultEc2BaseUrl;
+  return _dynamicBaseUrl;
 }
 
 

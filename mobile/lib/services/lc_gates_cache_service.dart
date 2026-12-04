@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
+import 'api_client.dart';
 
 class GateStatusItem {
   final int gateId;
@@ -498,7 +498,6 @@ class LCGatesCacheService {
 
     final headers = <String, String>{
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer $token',
     };
 
     if (cached != null && cached.etag != null && !forceReload) {
@@ -506,10 +505,12 @@ class LCGatesCacheService {
     }
 
     try {
-      final gatesRes = await http.get(
-        Uri.parse('$baseUrl/lcgate'),
+      final gatesRes = await ApiClient.instance.get(
+        '$baseUrl/lcgate',
         headers: headers,
-      ).timeout(const Duration(seconds: 12));
+        fallbackToken: token,
+        timeout: const Duration(seconds: 12),
+      );
 
       final List<dynamic> resolvedGroups = cached?.scopeGroups ?? const [];
       final now = DateTime.now();
@@ -560,6 +561,13 @@ class LCGatesCacheService {
             isOutdated: false,
           );
         }
+      }
+
+      if (gatesRes.statusCode == 401) {
+        return LCGatesSyncResult(
+          status: LCGatesSyncStatus.error,
+          errorMessage: 'Session expired (401)',
+        );
       }
 
       if (cached != null) {
@@ -619,13 +627,12 @@ class LCGatesCacheService {
 
   Future<Map<int, GateStatusItem>> _executeStatusSync(String token) async {
     try {
-      final res = await http.get(
-        Uri.parse('$baseUrl/lcgate/status-summary'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 8));
+      final res = await ApiClient.instance.get(
+        '$baseUrl/lcgate/status-summary',
+        headers: const {'Content-Type': 'application/json'},
+        fallbackToken: token,
+        timeout: const Duration(seconds: 8),
+      );
 
       if (res.statusCode == 200) {
         final dynamic decoded = json.decode(res.body);

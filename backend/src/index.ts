@@ -21,7 +21,8 @@ import { errorHandler } from './middleware/error';
 import { prisma } from './lib/prisma';
 import { startTelemetryMonitor } from './lib/telemetryMonitor';
 import { initTelemetryWebSocket } from './lib/telemetryWs';
-import { getJwtRefreshSecret, getJwtSecret } from './middleware/auth';
+import { authenticate, getJwtRefreshSecret, getJwtSecret } from './middleware/auth';
+import { createRateLimiter, hasValidIngestSecretHeader } from './middleware/rateLimit';
 import { startAttendanceRetentionWorker } from './workers/attendanceRetentionWorker';
 
 import path from 'path';
@@ -33,28 +34,40 @@ const port = process.env.PORT || 5000;
 const isRenderEnvironment =
   process.env.RENDER === 'true' || Boolean(process.env.RENDER_SERVICE_ID);
 
+if (process.env.TRUST_PROXY === 'true') {
+  app.set('trust proxy', 1);
+}
+
 if (!isRenderEnvironment && process.env.NODE_ENV === 'production') {
   // Fail fast at startup if production secrets are missing
   getJwtSecret();
   getJwtRefreshSecret();
 }
 
-// Universal CORS & Chrome Private Network Access header support
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, If-None-Match, If-Match, Cache-Control');
-  res.header('Access-Control-Expose-Headers', 'ETag, Content-Disposition');
-  res.header('Access-Control-Allow-Private-Network', 'true');
-  if (req.method === 'OPTIONS') {
-    return res.sendStatus(204);
+// Strict Origin-allowlisted CORS: native mobile clients (no Origin header) are allowed,
+// while browser cross-origin requests are permitted only from explicitly configured origins.
+const configuredOrigins = new Set(
+  (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean)
+);
+
+function isOriginAllowed(origin?: string): boolean {
+  if (!origin) return true; // Native mobile / server-to-server requests send no Origin
+  if (configuredOrigins.has(origin)) return true;
+  if (process.env.NODE_ENV !== 'production') {
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
   }
-  next();
-});
+  return false;
+}
 
 app.use(cors({
-  origin: '*',
-  exposedHeaders: ['ETag', 'Content-Disposition'],
+  origin: (origin, callback) => {
+    callback(null, isOriginAllowed(origin));
+  },
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+  exposedHeaders: ['ETag', 'Content-Disposition', 'RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset', 'Retry-After'],
   allowedHeaders: ['Origin', 'X-Requested-With', 'Content-Type', 'Accept', 'Authorization', 'If-None-Match', 'If-Match', 'Cache-Control'],
 }));
 if (isRenderEnvironment) {
@@ -79,8 +92,6 @@ if (isRenderEnvironment) {
 } else {
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
-  app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
-  app.use('/api/v1/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
   // Normalize repeated slashes in request paths (e.g., //api/v1 -> /api/v1)
   app.use((req, res, next) => {
@@ -89,6 +100,48 @@ if (isRenderEnvironment) {
     }
     next();
   });
+
+  // Require authentication for local upload assets and disable dotfiles/directory listing
+  const uploadsDir = path.join(process.cwd(), 'uploads');
+  const staticUploadsOptions = {
+    dotfiles: 'deny' as const,
+    index: false,
+  };
+  const uploadsMissingHandler = (_req: express.Request, res: express.Response) => {
+    res.status(404).json({ error: 'File not found' });
+  };
+  app.use('/uploads', authenticate, express.static(uploadsDir, staticUploadsOptions), uploadsMissingHandler);
+  app.use('/api/v1/uploads', authenticate, express.static(uploadsDir, staticUploadsOptions), uploadsMissingHandler);
+
+  // Rate limiting: general API guard + strict brute-force guard for auth/OTP endpoints
+  const apiGeneralLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 300,
+    keyPrefix: 'api',
+    message: 'Too many API requests from this IP. Please slow down and try again.',
+    skip: (req) => hasValidIngestSecretHeader(req),
+  });
+
+  const authStrictLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    keyPrefix: 'auth',
+    message: 'Too many authentication attempts. Please wait before trying again.',
+  });
+
+  app.use('/api/v1', apiGeneralLimiter);
+  app.use(
+    [
+      '/api/v1/auth/login',
+      '/api/v1/auth/otp/send',
+      '/api/v1/auth/otp/verify',
+      '/api/v1/auth/register/otp/send',
+      '/api/v1/auth/register/otp/verify',
+      '/api/v1/auth/register',
+      '/api/v1/auth/refresh',
+    ],
+    authStrictLimiter
+  );
 
   // Routes
   app.use('/api/v1/auth', authRoutes);

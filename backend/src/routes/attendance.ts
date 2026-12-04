@@ -4,8 +4,13 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { prisma } from '../lib/prisma';
-import { authenticate, requireAdmin, AuthRequest } from '../middleware/auth';
-import { isDeveloperUser, buildUserGateWhereClause } from '../lib/railwayHierarchy';
+import { authenticate, ensureGateAccess, requireAdmin, AuthRequest } from '../middleware/auth';
+import {
+  isDeveloperUser,
+  buildUserGateWhereClause,
+  verifyGateAccess,
+  verifyUserManagementAccess,
+} from '../lib/railwayHierarchy';
 import {
   ensureCollectionExists,
   indexStaffFace,
@@ -156,43 +161,6 @@ router.post('/enroll-face', authenticate, upload.single('image'), async (req: Au
     });
 
     if (!indexResult.success || !indexResult.faceId) {
-      // If Rekognition failed due to invalid credentials in test/offline environment, provide mock fallback
-      if (process.env.NODE_ENV === 'test' || !process.env.AWS_ACCESS_KEY_ID) {
-        console.warn('[Rekognition] Mocking face indexing in test/offline environment');
-        const mockFaceId = `mock_face_${user.employeeId}_${Date.now()}`;
-        
-        let mockFaceUrl: string | null = null;
-        try {
-          const cldRes = await uploadBufferToCloudinary(imageBuffer, {
-            folder: 'lc_platform/face_profiles',
-            publicIdPrefix: `face_${user.id}_${user.employeeId}`,
-            tags: ['lc-platform', 'face-profile', `emp_${user.employeeId}`],
-            maxDimension: 800,
-          });
-          mockFaceUrl = cldRes.secureUrl;
-        } catch {
-          mockFaceUrl = null;
-        }
-
-        await prisma.user.update({
-          where: { id: user.id },
-          data: {
-            isFaceEnrolled: true,
-            faceId: mockFaceId,
-            faceImageKey: mockFaceUrl,
-            faceEnrolledAt: new Date(),
-            faceEnrollConfidence: 99.5,
-          },
-        });
-
-        return res.json({
-          success: true,
-          message: 'Face successfully enrolled (Test/Offline mode)',
-          faceId: mockFaceId,
-          confidence: 99.5,
-        });
-      }
-
       return res.status(400).json({
         error: indexResult.error || 'Face indexing failed. Ensure proper lighting and a clear front-facing pose.',
       });
@@ -517,6 +485,42 @@ router.get('/active-duty', authenticate, async (req: AuthRequest, res: Response)
   }
 });
 
+async function hasAttendanceGateScope(reqUser: any, gateId: number): Promise<boolean> {
+  if (await verifyGateAccess(reqUser, gateId, prisma)) return true;
+  const today = getTodayDateString();
+  const todayDayOfWeek = getISTDayOfWeek();
+  const rostered = await prisma.gateDutyRoster.findFirst({
+    where: {
+      gateId,
+      OR: [
+        { gatemanUserId: reqUser.id, isSwapped: false },
+        { activeGatemanUserId: reqUser.id },
+      ],
+      AND: [
+        {
+          OR: [
+            { date: today, isPermanent: false },
+            { dayOfWeek: todayDayOfWeek, isPermanent: true },
+          ],
+        },
+      ],
+    },
+    select: { id: true },
+  });
+  return rostered !== null;
+}
+
+async function hasAttendanceStationScope(reqUser: any, userStationId: number | null | undefined, stationId: number): Promise<boolean> {
+  if (isDeveloperUser(reqUser)) return true;
+  if (userStationId && userStationId === stationId) return true;
+  const gateScopeWhere = await buildUserGateWhereClause(reqUser, prisma);
+  const matchedGate = await prisma.lCGate.findFirst({
+    where: { AND: [{ stationId }, gateScopeWhere] },
+    select: { id: true },
+  });
+  return matchedGate !== null;
+}
+
 /**
  * GET /api/v1/attendance/gate-shifts-today
  * Returns today's scheduled shifts at a given gate so an on-site reliever can select whom they are relieving.
@@ -526,6 +530,9 @@ router.get('/gate-shifts-today', authenticate, async (req: AuthRequest, res: Res
     const gateId = req.query.gateId ? parseInt(req.query.gateId as string) : null;
     if (!gateId) {
       return res.status(400).json({ error: 'gateId query parameter is required' });
+    }
+    if (!(await hasAttendanceGateScope(req.user!, gateId))) {
+      return res.status(403).json({ error: 'Forbidden: You do not have jurisdiction over this LC Gate.' });
     }
 
     const today = getTodayDateString();
@@ -695,29 +702,39 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
     let resolvedStationId = stationId ? parseInt(stationId) : user.stationId;
 
     if (resolvedGateId) {
-      const gate = await prisma.lCGate.findUnique({ where: { id: resolvedGateId } });
-      if (gate && gate.latitude && gate.longitude) {
-        targetLat = gate.latitude;
-        targetLon = gate.longitude;
-        resolvedStationId = gate.stationId || resolvedStationId;
+      if (!(await hasAttendanceGateScope(req.user!, resolvedGateId))) {
+        return res.status(403).json({ error: 'Forbidden: You are not authorized to mark attendance for this LC Gate.' });
       }
-    } else if (user.assignedGates.length > 0 && user.assignedGates[0].gate) {
-      const gate = user.assignedGates[0].gate;
-      resolvedGateId = gate.id;
+      const gate = await prisma.lCGate.findUnique({ where: { id: resolvedGateId } });
+      if (!gate) {
+        return res.status(404).json({ error: 'LC Gate not found' });
+      }
       if (gate.latitude && gate.longitude) {
         targetLat = gate.latitude;
         targetLon = gate.longitude;
       }
       resolvedStationId = gate.stationId || resolvedStationId;
-    } else if (user.station && user.station.latitude && user.station.longitude) {
-      targetLat = user.station.latitude;
-      targetLon = user.station.longitude;
-      allowedRadius = 400; // Restkeeper station scope
+    } else {
+      if (stationId && resolvedStationId && !(await hasAttendanceStationScope(req.user!, user.stationId, resolvedStationId))) {
+        return res.status(403).json({ error: 'Forbidden: Target station is outside your jurisdiction.' });
+      }
+      if (user.assignedGates.length > 0 && user.assignedGates[0].gate) {
+        const gate = user.assignedGates[0].gate;
+        resolvedGateId = gate.id;
+        if (gate.latitude && gate.longitude) {
+          targetLat = gate.latitude;
+          targetLon = gate.longitude;
+        }
+        resolvedStationId = gate.stationId || resolvedStationId;
+      } else if (user.station && user.station.latitude && user.station.longitude) {
+        targetLat = user.station.latitude;
+        targetLon = user.station.longitude;
+        allowedRadius = 400; // Restkeeper station scope
+      }
     }
 
     if (!resolvedStationId) {
-      const fallbackStation = await prisma.station.findFirst();
-      resolvedStationId = fallbackStation?.id || 1;
+      return res.status(400).json({ error: 'No station assignment found for attendance.' });
     }
 
     // 2. Haversine Distance Check
@@ -1010,24 +1027,42 @@ router.post('/sync-offline', authenticate, async (req: AuthRequest, res: Respons
         let allowedRadius = 150;
 
         if (resolvedGateId) {
-          const gate = await prisma.lCGate.findUnique({ where: { id: resolvedGateId } });
-          if (gate && gate.latitude && gate.longitude) {
-            targetLat = gate.latitude;
-            targetLon = gate.longitude;
-            resolvedStationId = gate.stationId || resolvedStationId;
+          if (!(await hasAttendanceGateScope(req.user!, resolvedGateId))) {
+            results.push({ success: false, error: 'FORBIDDEN_JURISDICTION', record: p });
+            continue;
           }
-        } else if (user.assignedGates.length > 0 && user.assignedGates[0].gate) {
-          const gate = user.assignedGates[0].gate;
-          resolvedGateId = gate.id;
+          const gate = await prisma.lCGate.findUnique({ where: { id: resolvedGateId } });
+          if (!gate) {
+            results.push({ success: false, error: 'GATE_NOT_FOUND', record: p });
+            continue;
+          }
           if (gate.latitude && gate.longitude) {
             targetLat = gate.latitude;
             targetLon = gate.longitude;
           }
           resolvedStationId = gate.stationId || resolvedStationId;
-        } else if (user.station && user.station.latitude && user.station.longitude) {
-          targetLat = user.station.latitude;
-          targetLon = user.station.longitude;
-          allowedRadius = 400; // Restkeeper station scope
+        } else {
+          if (stationId && resolvedStationId && !(await hasAttendanceStationScope(req.user!, user.stationId, resolvedStationId))) {
+            results.push({ success: false, error: 'FORBIDDEN_JURISDICTION', record: p });
+            continue;
+          }
+          if (user.assignedGates.length > 0 && user.assignedGates[0].gate) {
+            const gate = user.assignedGates[0].gate;
+            resolvedGateId = gate.id;
+            if (gate.latitude && gate.longitude) {
+              targetLat = gate.latitude;
+              targetLon = gate.longitude;
+            }
+            resolvedStationId = gate.stationId || resolvedStationId;
+          } else if (user.station && user.station.latitude && user.station.longitude) {
+            targetLat = user.station.latitude;
+            targetLon = user.station.longitude;
+            allowedRadius = 400; // Restkeeper station scope
+          }
+        }
+        if (!resolvedStationId) {
+          results.push({ success: false, error: 'STATION_REQUIRED', record: p });
+          continue;
         }
 
         const distanceMeters = calculateHaversineDistance(userLat, userLon, targetLat, targetLon);
@@ -1191,8 +1226,24 @@ router.post('/manual-fallback', authenticate, upload.single('image'), async (req
     const today = getTodayDateString();
     const userLat = parseFloat(latitude) || 25.5941;
     const userLon = parseFloat(longitude) || 85.1376;
-    const resolvedStationId = stationId ? parseInt(stationId) : (user.stationId || 1);
     const resolvedGateId = gateId ? parseInt(gateId) : null;
+    let resolvedStationId = stationId ? parseInt(stationId) : user.stationId;
+
+    if (resolvedGateId) {
+      if (!(await hasAttendanceGateScope(req.user!, resolvedGateId))) {
+        return res.status(403).json({ error: 'Forbidden: You are not authorized for this LC Gate.' });
+      }
+      const gate = await prisma.lCGate.findUnique({ where: { id: resolvedGateId }, select: { stationId: true } });
+      if (!gate) return res.status(404).json({ error: 'LC Gate not found' });
+      if (gate.stationId) resolvedStationId = gate.stationId;
+    } else if (stationId && resolvedStationId) {
+      if (!(await hasAttendanceStationScope(req.user!, user.stationId, resolvedStationId))) {
+        return res.status(403).json({ error: 'Forbidden: Target station is outside your jurisdiction.' });
+      }
+    }
+    if (!resolvedStationId) {
+      return res.status(400).json({ error: 'Station assignment is required for manual attendance.' });
+    }
 
     let selfieUrl: string | null = null;
     if (req.file && req.file.buffer) {
@@ -1261,8 +1312,12 @@ router.get('/pending-manual', authenticate, async (req: AuthRequest, res: Respon
       date: today,
     };
 
-    if (user?.stationId) {
-      whereClause.stationId = user.stationId;
+    if (!isDeveloperUser(req.user)) {
+      const gateScopeWhere = await buildUserGateWhereClause(req.user, prisma);
+      whereClause.OR = [
+        { gate: gateScopeWhere },
+        { gateId: null, station: { gates: { some: gateScopeWhere } } },
+      ];
     }
 
     const pendingRequests = await prisma.shiftAttendance.findMany({
@@ -1310,6 +1365,17 @@ router.post('/approve-manual/:id', authenticate, async (req: AuthRequest, res: R
 
     if (!attendance) {
       return res.status(404).json({ error: 'Attendance record not found' });
+    }
+
+    if (!isDeveloperUser(req.user)) {
+      if (attendance.gateId) {
+        if (!(await ensureGateAccess(req, res, attendance.gateId))) return;
+      } else {
+        const access = await verifyUserManagementAccess(req.user, attendance.userId, prisma);
+        if (!access.allowed) {
+          return res.status(403).json({ error: access.reason || 'Forbidden: Attendance record is outside your jurisdiction.' });
+        }
+      }
     }
 
     if (attendance.status !== 'MANUAL_PENDING') {
@@ -1457,6 +1523,7 @@ router.get('/station-matrix', authenticate, async (req: AuthRequest, res: Respon
 
 function isPwiOrCpwi(user: any): boolean {
   if (!user) return false;
+  if (isDeveloperUser(user)) return true;
   const role = (user.role || '').toUpperCase();
   const desig = (user.designation || '').toUpperCase();
   return (
@@ -1602,15 +1669,10 @@ router.post('/approve-reenrollment/:id', authenticate, async (req: AuthRequest, 
       return res.status(404).json({ error: 'Re-enrollment request not found' });
     }
 
-    // Bug 2.4 fix: enforce division/zone jurisdiction for non-developers
     if (!isDeveloperUser(req.user)) {
-      const reviewer = await prisma.user.findUnique({
-        where: { id: req.user!.id },
-        select: { division: true, zone: true, stationId: true },
-      });
-      if (reviewer?.division && reviewer.division !== 'All Divisions' && reenrollReq.user.division &&
-          reviewer.division.toLowerCase() !== reenrollReq.user.division.toLowerCase()) {
-        return res.status(403).json({ error: 'Forbidden: Target user is outside your division jurisdiction.' });
+      const access = await verifyUserManagementAccess(req.user, reenrollReq.userId, prisma);
+      if (!access.allowed) {
+        return res.status(403).json({ error: access.reason || 'Forbidden: Target user is outside your jurisdiction.' });
       }
     }
 

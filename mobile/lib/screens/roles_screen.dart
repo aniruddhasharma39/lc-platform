@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 import '../config.dart';
 import '../main.dart';
+import '../services/api_client.dart';
 import '../utils/app_feedback.dart';
 
 class RolesScreen extends StatefulWidget {
@@ -34,8 +34,8 @@ class _RolesScreenState extends State<RolesScreen> {
     setState(() => _isLoading = true);
     final token = await _getToken();
     try {
-      var resRoles = await http.get(Uri.parse('$baseUrl/roles'), headers: {'Authorization': 'Bearer $token'});
-      var resMods = await http.get(Uri.parse('$baseUrl/modules'), headers: {'Authorization': 'Bearer $token'});
+      var resRoles = await ApiClient.instance.get('$baseUrl/roles', fallbackToken: token);
+      var resMods = await ApiClient.instance.get('$baseUrl/modules', fallbackToken: token);
       
       if (resRoles.statusCode == 200 && resMods.statusCode == 200) {
         final decodedRoles = json.decode(resRoles.body);
@@ -70,9 +70,9 @@ class _RolesScreenState extends State<RolesScreen> {
   Future<void> _deleteRole(int id, String roleName) async {
     final token = await _getToken();
     try {
-      final res = await http.delete(
-        Uri.parse('$baseUrl/roles/$id'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.delete(
+        '$baseUrl/roles/$id',
+        fallbackToken: token,
       );
       if (res.statusCode == 200) {
         _fetchData();
@@ -163,14 +163,22 @@ class _RolesScreenState extends State<RolesScreen> {
                     final url = role == null 
                       ? '$baseUrl/roles' 
                       : '$baseUrl/roles/${role['id']}';
-                    final method = role == null ? http.post : http.put;
                     
                     try {
-                      final res = await method(
-                        Uri.parse(url),
-                        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
-                        body: json.encode({'name': trimmedName, 'moduleIds': selectedModuleIds})
-                      );
+                      final bodyStr = json.encode({'name': trimmedName, 'moduleIds': selectedModuleIds});
+                      final res = role == null
+                          ? await ApiClient.instance.post(
+                              url,
+                              headers: const {'Content-Type': 'application/json'},
+                              body: bodyStr,
+                              fallbackToken: token,
+                            )
+                          : await ApiClient.instance.put(
+                              url,
+                              headers: const {'Content-Type': 'application/json'},
+                              body: bodyStr,
+                              fallbackToken: token,
+                            );
                       
                       if (res.statusCode == 200 || res.statusCode == 201) {
                         if (dialogCtx.mounted) Navigator.pop(dialogCtx);

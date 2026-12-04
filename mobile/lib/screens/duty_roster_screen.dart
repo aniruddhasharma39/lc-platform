@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import '../main.dart';
+import '../services/api_client.dart';
+import '../services/safe_image_picker.dart';
 import '../utils/app_feedback.dart';
 import '../widgets/roster_ai_review_dialog.dart';
 
@@ -302,7 +304,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       if (_stationId != null) queryParams['stationId'] = _stationId.toString();
 
       final uri = Uri.parse('$baseUrl/roster').replace(queryParameters: queryParams);
-      final res = await http.get(uri, headers: {'Authorization': 'Bearer $token'});
+      final res = await ApiClient.instance.get(uri.toString(), fallbackToken: token);
 
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -349,9 +351,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   Future<void> _loadMyShifts() async {
     try {
       final token = await _getToken();
-      final res = await http.get(
-        Uri.parse('$baseUrl/roster/my-shifts'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/roster/my-shifts',
+        fallbackToken: token,
       );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -368,9 +370,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   Future<void> _loadSwapRequests() async {
     try {
       final token = await _getToken();
-      final res = await http.get(
-        Uri.parse('$baseUrl/roster/swap-requests/my'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.get(
+        '$baseUrl/roster/swap-requests/my',
+        fallbackToken: token,
       );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -386,13 +388,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   Future<void> _respondToSwapRequest(int swapId, String action) async {
     try {
       final token = await _getToken();
-      final res = await http.post(
-        Uri.parse('$baseUrl/roster/swap-requests/$swapId/respond'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      final res = await ApiClient.instance.post(
+        '$baseUrl/roster/swap-requests/$swapId/respond',
+        headers: const {'Content-Type': 'application/json'},
         body: json.encode({'action': action}),
+        fallbackToken: token,
       );
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -424,9 +424,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
   Future<void> _cancelSwapRequest(int swapId) async {
     try {
       final token = await _getToken();
-      final res = await http.post(
-        Uri.parse('$baseUrl/roster/swap-requests/$swapId/cancel'),
-        headers: {'Authorization': 'Bearer $token'},
+      final res = await ApiClient.instance.post(
+        '$baseUrl/roster/swap-requests/$swapId/cancel',
+        fallbackToken: token,
       );
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -460,9 +460,9 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
             if (isLoadingPeers && peers.isEmpty && loadError == null) {
               _getToken().then((token) async {
                 try {
-                  final res = await http.get(
-                    Uri.parse('$baseUrl/roster/gate-peers/$gateId'),
-                    headers: {'Authorization': 'Bearer $token'},
+                  final res = await ApiClient.instance.get(
+                    '$baseUrl/roster/gate-peers/$gateId',
+                    fallbackToken: token,
                   );
                   if (res.statusCode == 200) {
                     final data = json.decode(res.body);
@@ -632,18 +632,16 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                           : () async {
                               final token = await _getToken();
                               try {
-                                final res = await http.post(
-                                  Uri.parse('$baseUrl/roster/swap-request'),
-                                  headers: {
-                                    'Authorization': 'Bearer $token',
-                                    'Content-Type': 'application/json',
-                                  },
+                                final res = await ApiClient.instance.post(
+                                  '$baseUrl/roster/swap-request',
+                                  headers: const {'Content-Type': 'application/json'},
                                   body: json.encode({
                                     'rosterId': shift['id'],
                                     'receiverId': selectedPeerId,
                                     'reason': reasonController.text.trim(),
                                     'targetDate': shift['date'],
                                   }),
+                                  fallbackToken: token,
                                 );
                                 if (!mounted) return;
                                 Navigator.pop(modalCtx);
@@ -1371,10 +1369,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         'shifts': shifts,
       };
 
-      final res = await http.post(
-        Uri.parse('$baseUrl/shifts/config'),
-        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+      final res = await ApiClient.instance.post(
+        '$baseUrl/shifts/config',
+        headers: const {'Content-Type': 'application/json'},
         body: json.encode(body),
+        fallbackToken: token,
       );
 
       if (res.statusCode == 200) {
@@ -1444,10 +1443,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         'assignments': assignments,
       };
 
-      final res = await http.post(
-        Uri.parse('$baseUrl/roster/publish'),
-        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+      final res = await ApiClient.instance.post(
+        '$baseUrl/roster/publish',
+        headers: const {'Content-Type': 'application/json'},
         body: json.encode(body),
+        fallbackToken: token,
       );
 
       if (res.statusCode == 200) {
@@ -1499,7 +1499,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
       final weekStartStr = _formatDate(start);
       final modeParam = _selectedPeriod == _RosterPeriod.yearly ? '&mode=PERMANENT' : '';
       final uri = Uri.parse('$baseUrl/roster/weekly?gateId=$gid&weekStartDate=$weekStartStr$modeParam');
-      final res = await http.get(uri, headers: {'Authorization': 'Bearer $token'});
+      final res = await ApiClient.instance.get(uri.toString(), fallbackToken: token);
 
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -2408,10 +2408,11 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         if (mode != 'RESET') 'assignments': assignments,
       };
 
-      final res = await http.post(
-        Uri.parse('$baseUrl/roster/publish-weekly'),
-        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+      final res = await ApiClient.instance.post(
+        '$baseUrl/roster/publish-weekly',
+        headers: const {'Content-Type': 'application/json'},
         body: json.encode(body),
+        fallbackToken: token,
       );
 
       if (res.statusCode == 409) {
@@ -2671,8 +2672,8 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                               ),
                             ),
                           );
-                          if (source != null) {
-                            _pickAndScanRoster(source, periodType: selectedPeriod, shiftRegime: selectedRegime);
+                          if (source != null && mounted) {
+                            await _pickAndScanRoster(source, periodType: selectedPeriod, shiftRegime: selectedRegime);
                           }
                         },
                       ),
@@ -2689,8 +2690,17 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
 
   Future<void> _pickAndScanRoster(ImageSource source, {String periodType = 'AUTO', String shiftRegime = 'AUTO'}) async {
     try {
-      final picked = await _imagePicker.pickImage(source: source, imageQuality: 90);
-      if (picked == null || !mounted) return;
+      final picked = await SafeImagePicker.pickImage(
+        picker: _imagePicker,
+        source: source,
+        imageQuality: 90,
+        delayBeforeLaunch: true,
+      );
+      if (!mounted) return;
+      if (picked == null) {
+        setState(() {});
+        return;
+      }
 
       final imageBytes = await picked.readAsBytes();
       final fileName = picked.name.isNotEmpty ? picked.name : 'roster.jpg';
@@ -3346,19 +3356,21 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
     final searchController = TextEditingController();
     final nameController = TextEditingController();
     final mobileController = TextEditingController();
+    final emailController = TextEditingController();
     final empIdController = TextEditingController();
 
     List<dynamic> staffResults = [];
     bool isSearching = true;
     bool isSaving = false;
     bool initialLoaded = false;
+    String? modalError;
 
     Future<void> searchStaff(String query, void Function(void Function()) setModalState) async {
       setModalState(() => isSearching = true);
       try {
         final token = await _getToken();
         final uri = Uri.parse('$baseUrl/roster/staff-search?gateId=$gateId&q=${Uri.encodeQueryComponent(query)}');
-        final res = await http.get(uri, headers: {'Authorization': 'Bearer $token'});
+        final res = await ApiClient.instance.get(uri.toString(), fallbackToken: token);
         if (res.statusCode == 200) {
           final data = json.decode(res.body);
           setModalState(() {
@@ -3383,13 +3395,15 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                 'gateId': gateId,
                 'fullName': nameController.text.trim(),
                 'mobile': mobileController.text.trim(),
+                'email': emailController.text.trim(),
                 'employeeId': empIdController.text.trim(),
               };
 
-        final res = await http.post(
-          Uri.parse('$baseUrl/roster/add-gateman'),
-          headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        final res = await ApiClient.instance.post(
+          '$baseUrl/roster/add-gateman',
+          headers: const {'Content-Type': 'application/json'},
           body: json.encode(body),
+          fallbackToken: token,
         );
         if (res.statusCode == 200) {
           if (sheetCtx.mounted) Navigator.pop(sheetCtx);
@@ -3399,12 +3413,16 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
           }
         } else {
           final err = json.decode(res.body)['error'] ?? 'Failed to add gateman';
-          setModalState(() => isSaving = false);
-          if (mounted) AppFeedback.showError(context, err);
+          setModalState(() {
+            isSaving = false;
+            modalError = err.toString();
+          });
         }
       } catch (e) {
-        setModalState(() => isSaving = false);
-        if (mounted) AppFeedback.showError(context, 'Error: $e');
+        setModalState(() {
+          isSaving = false;
+          modalError = 'Error: $e';
+        });
       }
     }
 
@@ -3452,7 +3470,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                         children: [
                           Expanded(
                             child: InkWell(
-                              onTap: () => setModalState(() => mode = 0),
+                              onTap: () => setModalState(() {
+                                mode = 0;
+                                modalError = null;
+                              }),
                               borderRadius: BorderRadius.circular(8),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(vertical: 9),
@@ -3471,7 +3492,10 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                           const SizedBox(width: 8),
                           Expanded(
                             child: InkWell(
-                              onTap: () => setModalState(() => mode = 1),
+                              onTap: () => setModalState(() {
+                                mode = 1;
+                                modalError = null;
+                              }),
                               borderRadius: BorderRadius.circular(8),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(vertical: 9),
@@ -3556,9 +3580,27 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                                 controller: mobileController,
                                 keyboardType: TextInputType.phone,
                                 decoration: InputDecoration(
-                                  labelText: 'Mobile Number *',
+                                  labelText: 'Mobile Number (Mobile or Email required)',
                                   isDense: true,
                                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: emailController,
+                                keyboardType: TextInputType.emailAddress,
+                                decoration: InputDecoration(
+                                  labelText: 'Email Address (Mobile or Email required)',
+                                  isDense: true,
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              const Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  'Enter at least a valid 10-digit Mobile Number or Email Address.',
+                                  style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                                 ),
                               ),
                               const SizedBox(height: 10),
@@ -3570,6 +3612,22 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                                 ),
                               ),
+                              if (modalError != null) ...[
+                                const SizedBox(height: 10),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFEF2F2),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: const Color(0xFFFECACA)),
+                                  ),
+                                  child: Text(
+                                    modalError!,
+                                    style: const TextStyle(fontSize: 12, color: Color(0xFFB91C1C), fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 14),
                               SizedBox(
                                 width: double.infinity,
@@ -3584,14 +3642,25 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
                                       ? null
                                       : () {
                                           if (nameController.text.trim().length < 2) {
-                                            AppFeedback.showError(context, 'Enter Gateman full name.');
+                                            setModalState(() => modalError = 'Enter Gateman full name.');
                                             return;
                                           }
                                           final cleanMob = mobileController.text.replaceAll(RegExp(r'\D'), '');
-                                          if (cleanMob.length != 10) {
-                                            AppFeedback.showError(context, 'Enter a valid 10-digit mobile number.');
+                                          final cleanEmail = emailController.text.trim();
+                                          final emailValid = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(cleanEmail);
+                                          if (cleanMob.isNotEmpty && cleanMob.length != 10) {
+                                            setModalState(() => modalError = 'Mobile Number must be 10 digits.');
                                             return;
                                           }
+                                          if (cleanEmail.isNotEmpty && !emailValid) {
+                                            setModalState(() => modalError = 'Enter a valid Email Address.');
+                                            return;
+                                          }
+                                          if (cleanMob.length != 10 && !emailValid) {
+                                            setModalState(() => modalError = 'Provide at least a 10-digit Mobile Number or Email Address.');
+                                            return;
+                                          }
+                                          setModalState(() => modalError = null);
                                           submitAdd(setModalState: setModalState, sheetCtx: sheetCtx);
                                         },
                                   child: Text(isSaving ? 'Adding...' : 'Add Gateman', style: const TextStyle(fontWeight: FontWeight.bold)),

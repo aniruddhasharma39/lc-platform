@@ -4,7 +4,7 @@ import 'package:mobile/config.dart';
 
 void main() {
   group('[P3] API Base URL & Environment Resolution', () {
-    test('defaults to EC2 endpoint when no override is supplied', () {
+    test('defaults to compiled production fallback URL when no override or Firestore config is loaded', () {
       expect(baseUrl, 'http://13.234.106.118:5000/api/v1');
       expect(
         resolveApiBaseUrl(isReleaseMode: true),
@@ -63,7 +63,7 @@ void main() {
         ),
         'http://192.168.1.50:5001/api/v1',
       );
-      // Even if useLocalBackend=true, release mode forces EC2 default
+      // Even if useLocalBackend=true, release mode ignores local backend and uses production fallback until Firestore updates
       expect(
         resolveApiBaseUrl(
           useLocalBackend: true,

@@ -208,11 +208,20 @@ async function buildUserNotifications(
         }
       }
 
-      // B. Gate Opened Confirmation (Live OPEN gates >= 90s / 1.5 min only — matches Reports & Push threshold)
-      if (ev.status === 'OPEN' && !ev.closedAt && (nowMs - new Date(ev.openedAt).getTime()) >= 90000) {
+      // B. Gate Opened Confirmation (matches Push >= 90s / 1.5 min rule; keeps recent valid openings for 24h until read/dismissed)
+      const openElapsedMs = nowMs - new Date(ev.openedAt).getTime();
+      const recordedDurationSec =
+        ev.durationSeconds ??
+        (ev.closedAt ? Math.round((new Date(ev.closedAt).getTime() - new Date(ev.openedAt).getTime()) / 1000) : 0);
+      const isLiveValidOpen = ev.status === 'OPEN' && !ev.closedAt && openElapsedMs >= 90000;
+      const isRecentRecordedValidOpen =
+        ev.closedAt !== null && recordedDurationSec >= 90 && openElapsedMs <= 24 * 60 * 60 * 1000;
+
+      if (isLiveValidOpen || isRecentRecordedValidOpen) {
         const openId = `op_open_${ev.id}`;
         if (!dismissedSet.has(openId) && !readSet.has(openId)) {
           const timeStr = formatNotificationIstTime(ev.openedAt);
+          const closeStr = ev.closedAt ? formatNotificationIstTime(ev.closedAt) : null;
           notifications.push({
             id: openId,
             type: 'system',
@@ -220,7 +229,9 @@ async function buildUserNotifications(
             priorityLabel: 'CRITICAL',
             priorityRank: 1,
             title: 'Gate Opened',
-            message: `${gateLabel} opened to road traffic at ${timeStr}.`,
+            message: closeStr
+              ? `${gateLabel} opened at ${timeStr} and closed at ${closeStr}.`
+              : `${gateLabel} opened to road traffic at ${timeStr}.`,
             createdAt: ev.openedAt.toISOString(),
             isRead: false,
             read: false,
