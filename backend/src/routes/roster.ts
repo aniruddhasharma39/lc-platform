@@ -6,30 +6,133 @@ import multer from 'multer';
 import { prisma } from '../lib/prisma';
 import { authenticate, ensureGateAccess } from '../middleware/auth';
 import { sendPushToUserId } from '../lib/pushService';
+import { DEFAULT_3_SHIFT_CONFIG } from './shifts';
+import {
+  isDeveloperUser,
+  getDesignationConfig,
+  buildUserGateWhereClause,
+  verifyGateAccess,
+  resolveGateAlertRecipients,
+} from '../lib/railwayHierarchy';
+import { analyzeRosterChartWithGemini } from '../lib/geminiRosterService';
+import { getISTDateString, getISTDayOfWeek } from '../lib/timeUtils';
 
-async function notifyRosterPublishedPush(
-  userIds: number[],
-  gateLabel: string,
-  periodLabel: string,
-  publisherLabel: string
-) {
-  const uniqueIds = Array.from(new Set(userIds.filter(id => id > 0)));
-  for (const uid of uniqueIds) {
+export const ROSTER_PUBLISH_EVENTS_KEY = 'RECENT_ROSTER_PUBLISH_EVENTS';
+
+export interface RosterPublishEventRecord {
+  id: string;
+  gateId: number | null;
+  gateLabel: string;
+  periodLabel: string;
+  assignmentCount: number;
+  publisherId: number;
+  publisherName: string;
+  targetUserIds: number[];
+  assignedGatemanIds: number[];
+  publishedAt: string;
+}
+
+async function recordRosterPublishEvent(ev: RosterPublishEventRecord): Promise<void> {
+  try {
+    const existing = await prisma.appSetting.findUnique({ where: { key: ROSTER_PUBLISH_EVENTS_KEY } });
+    let list: RosterPublishEventRecord[] = [];
+    if (existing?.value) {
+      const parsed = JSON.parse(existing.value);
+      if (Array.isArray(parsed)) list = parsed;
+    }
+    const cutoffMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const pruned = list.filter((item) => {
+      const t = item?.publishedAt ? new Date(item.publishedAt).getTime() : 0;
+      return t >= cutoffMs;
+    });
+    const nextList = [ev, ...pruned].slice(0, 30);
+    await prisma.appSetting.upsert({
+      where: { key: ROSTER_PUBLISH_EVENTS_KEY },
+      update: { value: JSON.stringify(nextList) },
+      create: { key: ROSTER_PUBLISH_EVENTS_KEY, value: JSON.stringify(nextList) },
+    });
+  } catch (err: any) {
+    console.warn('[ROSTER PUBLISH EVENT ERROR]', err?.message || err);
+  }
+}
+
+async function notifyRosterPublishedPush(params: {
+  gateIds: number[];
+  assignedUserIds: number[];
+  gateLabel: string;
+  periodLabel: string;
+  publisherId: number;
+  publisherLabel: string;
+  assignmentCount: number;
+}): Promise<{ targetUsers: number; pushedCount: number; skippedNoToken: number }> {
+  const { gateIds, assignedUserIds, gateLabel, periodLabel, publisherId, publisherLabel, assignmentCount } = params;
+  const assignedSet = new Set(assignedUserIds.filter((id) => id > 0));
+  const recipientSet = new Set<number>(assignedSet);
+
+  for (const gid of Array.from(new Set(gateIds.filter((id) => id > 0)))) {
     try {
-      await sendPushToUserId(uid, {
-        title: 'Gate Roster Published',
+      const resolved = await resolveGateAlertRecipients(gid, prisma);
+      for (const u of resolved?.matchedUsers || []) {
+        if (u?.id > 0) recipientSet.add(u.id);
+      }
+      for (const pr of resolved?.pushRecipients || []) {
+        if (pr?.userId > 0) recipientSet.add(pr.userId);
+      }
+    } catch (err: any) {
+      console.warn(`[ROSTER PUSH] Failed resolving recipients for gate #${gid}:`, err?.message || err);
+    }
+  }
+
+  // Always exclude publisher from push echo; In-App event still targets assigned gatemen + other supervisors
+  const pushTargetIds = Array.from(recipientSet).filter((uid) => uid !== publisherId);
+  const inAppTargetIds = Array.from(recipientSet).filter((uid) => uid !== publisherId || assignedSet.has(uid));
+
+  await recordRosterPublishEvent({
+    id: `${gateIds[0] || 0}_${Date.now()}`,
+    gateId: gateIds.length === 1 ? gateIds[0] : null,
+    gateLabel,
+    periodLabel,
+    assignmentCount,
+    publisherId,
+    publisherName: publisherLabel,
+    targetUserIds: inAppTargetIds,
+    assignedGatemanIds: Array.from(assignedSet),
+    publishedAt: new Date().toISOString(),
+  });
+
+  if (pushTargetIds.length === 0) {
+    return { targetUsers: 0, pushedCount: 0, skippedNoToken: 0 };
+  }
+
+  const usersWithTokens = await prisma.user.findMany({
+    where: { id: { in: pushTargetIds }, status: 'APPROVED' },
+    select: { id: true, fcmToken: true },
+  });
+
+  let pushedCount = 0;
+  let skippedNoToken = 0;
+  for (const u of usersWithTokens) {
+    if (!u.fcmToken) {
+      skippedNoToken++;
+      continue;
+    }
+    try {
+      const ok = await sendPushToUserId(u.id, {
+        title: assignedSet.has(u.id) ? 'Your Duty Roster Published' : 'Gate Roster Published',
         body: `${gateLabel} (${periodLabel}) updated by ${publisherLabel}.`,
         data: { type: 'GATE_ROSTER', targetModule: 'duty-roster' },
       });
+      if (ok) pushedCount++;
     } catch (err: any) {
-      console.warn(`[ROSTER PUSH ERROR] Failed for user ${uid}:`, err?.message || err);
+      console.warn(`[ROSTER PUSH ERROR] Failed for user ${u.id}:`, err?.message || err);
     }
   }
+
+  console.log(
+    `📱 [ROSTER PUSH] ${gateLabel} (${periodLabel}): delivered ${pushedCount}/${usersWithTokens.length} (no FCM token: ${skippedNoToken})`
+  );
+  return { targetUsers: usersWithTokens.length, pushedCount, skippedNoToken };
 }
-import { DEFAULT_3_SHIFT_CONFIG } from './shifts';
-import { isDeveloperUser, getDesignationConfig, buildUserGateWhereClause, verifyGateAccess } from '../lib/railwayHierarchy';
-import { analyzeRosterChartWithGemini } from '../lib/geminiRosterService';
-import { getISTDateString, getISTDayOfWeek } from '../lib/timeUtils';
 
 const router = Router();
 router.use(authenticate);
@@ -440,14 +543,17 @@ router.post('/publish', async (req: any, res, next) => {
       }
     }
 
-    // Dispatch mobile push notifications to assigned gatemen (In-App bell is generated by notifications.ts)
+    // Dispatch mobile push + persistent In-App notifications to assigned gatemen & supervisors
     const supervisorName = req.user.fullName || req.user.role || 'Supervisor';
-    notifyRosterPublishedPush(
-      Array.from(gatemenNotificationMap.keys()),
-      stationName,
-      data.date,
-      supervisorName
-    ).catch(() => {});
+    const notificationsSummary = await notifyRosterPublishedPush({
+      gateIds,
+      assignedUserIds: Array.from(gatemenNotificationMap.keys()),
+      gateLabel: stationName,
+      periodLabel: data.date,
+      publisherId: req.user.id,
+      publisherLabel: supervisorName,
+      assignmentCount: results.length,
+    });
 
     // Audit log
     await prisma.auditLog.create({
@@ -462,6 +568,7 @@ router.post('/publish', async (req: any, res, next) => {
       success: true,
       message: `Duty roster published successfully for ${data.date}.`,
       count: results.length,
+      notificationsSummary,
       roster: results
     });
   } catch (error) {
@@ -1536,17 +1643,21 @@ router.post('/publish-weekly', async (req: any, res, next) => {
         });
 
         const cleanGateLabel = gate.lcNumber.toUpperCase().startsWith('LC-') ? gate.lcNumber : `LC-${gate.lcNumber}`;
-        notifyRosterPublishedPush(
-          bulkRows.map(r => r.gatemanUserId),
-          cleanGateLabel,
-          `${concreteDates[0]} to ${concreteDates[concreteDates.length - 1]}`,
-          req.user.fullName || req.user.role || 'Supervisor'
-        ).catch(() => {});
+        const notificationsSummary = await notifyRosterPublishedPush({
+          gateIds: [data.gateId],
+          assignedUserIds: bulkRows.map(r => r.gatemanUserId),
+          gateLabel: cleanGateLabel,
+          periodLabel: `${concreteDates[0]} to ${concreteDates[concreteDates.length - 1]}`,
+          publisherId: req.user.id,
+          publisherLabel: req.user.fullName || req.user.role || 'Supervisor',
+          assignmentCount: bulkRows.length,
+        });
 
         return res.json({
           success: true,
           mode: 'SPECIFIC_WEEK',
           count: bulkRows.length,
+          notificationsSummary,
           message: `Annual roster (${bulkRows.length} shifts across ${concreteDates.length} days) published successfully.`,
         });
       }
@@ -1617,12 +1728,16 @@ router.post('/publish-weekly', async (req: any, res, next) => {
         },
       });
 
-      notifyRosterPublishedPush(
-        results.map(r => r.gatemanUserId),
-        `LC-${gate.lcNumber}`,
-        'Yearly Master Cycle',
-        req.user.fullName || req.user.role || 'Supervisor'
-      ).catch(() => {});
+      const cleanPermGateLabel = gate.lcNumber.toUpperCase().startsWith('LC-') ? gate.lcNumber : `LC-${gate.lcNumber}`;
+      const notificationsSummary = await notifyRosterPublishedPush({
+        gateIds: [data.gateId],
+        assignedUserIds: results.map(r => r.gatemanUserId),
+        gateLabel: cleanPermGateLabel,
+        periodLabel: 'Yearly Master Cycle',
+        publisherId: req.user.id,
+        publisherLabel: req.user.fullName || req.user.role || 'Supervisor',
+        assignmentCount: results.length,
+      });
 
       return res.json({
         success: true,
@@ -1630,6 +1745,7 @@ router.post('/publish-weekly', async (req: any, res, next) => {
         message: `Permanent Master Duty Roster for LC Gate ${gate.lcNumber} published. This cycle will repeat automatically across all 52 weeks of the year.`,
         gateNumber: gate.lcNumber,
         assignedCount: results.length,
+        notificationsSummary,
       });
     }
 
@@ -1701,12 +1817,15 @@ router.post('/publish-weekly', async (req: any, res, next) => {
     });
 
     const cleanGateLabel = gate.lcNumber.toUpperCase().startsWith('LC-') ? gate.lcNumber : `LC-${gate.lcNumber}`;
-    notifyRosterPublishedPush(
-      bulkSpecificRows.map(r => r.gatemanUserId),
-      cleanGateLabel,
-      data.weekStartDate,
-      req.user.fullName || req.user.role || 'Supervisor'
-    ).catch(() => {});
+    const notificationsSummary = await notifyRosterPublishedPush({
+      gateIds: [data.gateId],
+      assignedUserIds: bulkSpecificRows.map(r => r.gatemanUserId),
+      gateLabel: cleanGateLabel,
+      periodLabel: data.weekStartDate,
+      publisherId: req.user.id,
+      publisherLabel: req.user.fullName || req.user.role || 'Supervisor',
+      assignmentCount: bulkSpecificRows.length,
+    });
 
     return res.json({
       success: true,
@@ -1715,6 +1834,7 @@ router.post('/publish-weekly', async (req: any, res, next) => {
       gateNumber: gate.lcNumber,
       weekStartDate: data.weekStartDate,
       assignedCount: bulkSpecificRows.length,
+      notificationsSummary,
     });
   } catch (error) {
     next(error);

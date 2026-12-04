@@ -362,10 +362,49 @@ async function buildUserNotifications(
         createdAt: duty.createdAt.toISOString(),
         isRead: false,
         read: false,
-        targetModule: 'lc-gates',
+        targetModule: 'duty-roster',
       });
     }
   }
+
+  // P2 — HIGH: Recent Duty Roster Publish Notifications (persists 7 days across restarts & logins)
+  try {
+    const pubSetting = await prisma.appSetting.findUnique({ where: { key: 'RECENT_ROSTER_PUBLISH_EVENTS' } });
+    if (pubSetting?.value) {
+      const events = JSON.parse(pubSetting.value);
+      if (Array.isArray(events)) {
+        const cutoffMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        for (const ev of events) {
+          if (!ev?.id || !ev?.publishedAt) continue;
+          if (new Date(ev.publishedAt).getTime() < cutoffMs) continue;
+          const targets = Array.isArray(ev.targetUserIds) ? ev.targetUserIds : [];
+          const assignedIds = Array.isArray(ev.assignedGatemanIds) ? ev.assignedGatemanIds : [];
+          const isTargeted = targets.includes(user.id) || (isDev && ev.publisherId !== user.id);
+          if (!isTargeted) continue;
+
+          const notifId = `roster_pub_${ev.id}`;
+          if (dismissedSet.has(notifId) || readSet.has(notifId)) continue;
+
+          const isAssignedGateman = assignedIds.includes(user.id);
+          notifications.push({
+            id: notifId,
+            type: 'system',
+            priority: 'P2',
+            priorityLabel: 'HIGH',
+            priorityRank: 2,
+            title: isAssignedGateman ? 'Your Duty Roster Published' : 'Gate Roster Published',
+            message: isAssignedGateman
+              ? `Your duty shifts at ${ev.gateLabel} (${ev.periodLabel}) were published by ${ev.publisherName}.`
+              : `${ev.gateLabel} (${ev.periodLabel}) — ${ev.assignmentCount || 0} shift(s) published by ${ev.publisherName}.`,
+            createdAt: ev.publishedAt,
+            isRead: false,
+            read: false,
+            targetModule: 'duty-roster',
+          });
+        }
+      }
+    }
+  } catch (_) {}
 
   // P1/P2 — PME & RC Medical and Course Expiry Alerts
   if (fullUser) {

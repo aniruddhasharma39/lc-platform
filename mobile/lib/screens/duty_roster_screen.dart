@@ -1456,7 +1456,7 @@ class _DutyRosterScreenState extends State<DutyRosterScreen> with SingleTickerPr
         if (mounted) {
           AppFeedback.showSuccess(
             context,
-            'Duty roster published for $dateStr! $count shift(s) allocated. Email reminders dispatched to Gatemen.',
+            'Duty roster published for $dateStr! $count shift(s) allocated. Notifications sent to assigned Gatemen & supervisors.',
           );
         }
         _loadRosterData();

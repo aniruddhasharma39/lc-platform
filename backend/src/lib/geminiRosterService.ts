@@ -3,10 +3,10 @@ import { prisma } from './prisma';
 import { getExamCompliance } from '../routes/roster';
 
 const GEMINI_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-3.1-flash-lite-preview',
   'gemini-flash-latest',
-  'gemini-3-flash-preview'
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash-lite'
 ];
 
 /**
@@ -773,8 +773,16 @@ export async function reconcileRosterExtraction(
     weekEndDateStr = targetDateStr;
   } else if (effectivePeriodType === 'MONTHLY') {
     const now = new Date();
-    const targetYear = raw.dateRange?.year || (options.weekStartDate ? parseInt(options.weekStartDate.slice(0, 4), 10) : now.getFullYear());
-    const targetMonth = raw.dateRange?.month || (options.weekStartDate ? parseInt(options.weekStartDate.slice(5, 7), 10) : (now.getMonth() + 1));
+    const rawDateText = String(raw.dateRange?.rawDateText || '').toLowerCase();
+    const explicitMonthInImage = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\b/.test(rawDateText);
+    const hasSelectedWeekDate = Boolean(options.weekStartDate && /^\d{4}-\d{2}-\d{2}$/.test(options.weekStartDate));
+    const selectedYear = hasSelectedWeekDate ? parseInt(options.weekStartDate!.slice(0, 4), 10) : now.getUTCFullYear();
+    const selectedMonth = hasSelectedWeekDate ? parseInt(options.weekStartDate!.slice(5, 7), 10) : (now.getUTCMonth() + 1);
+    const targetYear = raw.dateRange?.year || selectedYear;
+    const rawMonth = raw.dateRange?.month;
+    const targetMonth = (explicitMonthInImage && rawMonth && rawMonth >= 1 && rawMonth <= 12)
+      ? rawMonth
+      : (hasSelectedWeekDate ? selectedMonth : (rawMonth || (now.getUTCMonth() + 1)));
     const numDays = new Date(targetYear, targetMonth, 0).getDate();
 
     resolvedDays = [];
@@ -856,6 +864,11 @@ export async function reconcileRosterExtraction(
     });
     weekStartDateStr = resolvedDays[0].date;
     weekEndDateStr = resolvedDays[6].date;
+  }
+
+  const todayIso = new Date().toISOString().split('T')[0];
+  if (weekEndDateStr && weekEndDateStr !== 'PERMANENT' && /^\d{4}-\d{2}-\d{2}$/.test(weekEndDateStr) && weekEndDateStr < todayIso) {
+    warnings.push(`Extracted period (${weekStartDateStr} to ${weekEndDateStr}) is in the past. Verify the month/year before publishing.`);
   }
 
   // 3. Resolve Shift Timings
