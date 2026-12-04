@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma';
 import { authenticate, isDeveloperUser, requireAdmin, requireModule } from '../middleware/auth';
 import { bumpDirectoryRevision } from '../lib/revisionManager';
 import { clusterCacheManager } from '../lib/clusterCacheManager';
+import { ADMIN_ONLY_MODULE_SLUGS } from '../lib/railwayHierarchy';
 
 const router = Router();
 
@@ -42,6 +43,18 @@ function isReservedAdminRoleName(name: string): boolean {
   return RESERVED_ADMIN_ROLE_NAMES.has(name.trim().toLowerCase());
 }
 
+async function includesAdminOnlyModule(moduleIds: number[]): Promise<boolean> {
+  if (moduleIds.length === 0) return false;
+  const adminOnlyMods = await prisma.module.findMany({
+    where: {
+      id: { in: moduleIds },
+      slug: { in: Array.from(ADMIN_ONLY_MODULE_SLUGS) },
+    },
+    select: { id: true },
+  });
+  return adminOnlyMods.length > 0;
+}
+
 const roleSchema = z.object({
   name: z.string().min(1),
   moduleIds: z.array(z.number().int()),
@@ -53,6 +66,9 @@ router.post('/', async (req, res, next) => {
 
     if (isReservedAdminRoleName(data.name)) {
       return res.status(403).json({ error: 'Cannot create a reserved administrative role' });
+    }
+    if (await includesAdminOnlyModule(data.moduleIds)) {
+      return res.status(400).json({ error: 'Gate Management is strictly restricted to Admin / Developer roles' });
     }
     
     // Check if role exists
@@ -97,6 +113,9 @@ router.put('/:id', async (req, res, next) => {
     
     if (isReservedAdminRoleName(role.name) || isReservedAdminRoleName(data.name)) {
       return res.status(403).json({ error: 'Cannot modify or rename to a reserved administrative role' });
+    }
+    if (await includesAdminOnlyModule(data.moduleIds)) {
+      return res.status(400).json({ error: 'Gate Management is strictly restricted to Admin / Developer roles' });
     }
 
     const updatedRole = await prisma.$transaction(async (tx) => {

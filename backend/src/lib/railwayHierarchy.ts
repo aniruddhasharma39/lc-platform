@@ -36,6 +36,22 @@ export function isDeveloperUser(user: any): boolean {
   );
 }
 
+/**
+ * Modules strictly reserved for top-level Admin / Developer roles.
+ */
+export const ADMIN_ONLY_MODULE_SLUGS = new Set<string>(['cluster']);
+
+/**
+ * Strips Admin/Developer-only module slugs when resolving effective permissions for non-admin accounts.
+ */
+export function filterAllowedModulesForUser(user: any, slugs: Array<string | null | undefined>): string[] {
+  const clean = slugs.filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
+  if (isDeveloperUser(user)) {
+    return clean;
+  }
+  return clean.filter((slug) => !ADMIN_ONLY_MODULE_SLUGS.has(slug.trim().toLowerCase()));
+}
+
 export const DESIGNATIONS: Record<string, DesignationConfig> = {
   // ==========================================
   // OPERATIONS DEPARTMENT (Apex & Traffic)
@@ -59,7 +75,7 @@ export const DESIGNATIONS: Record<string, DesignationConfig> = {
     immediateSuperior: 'General Manager',
     description: 'Senior Divisional Operations Manager (Divisional-level officer)',
     defaultRoleName: 'Senior DOM',
-    defaultModuleSlugs: ['lc-gates', 'reports', 'cluster', 'manage-users']
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
   },
   'DOM': {
     name: 'DOM',
@@ -69,7 +85,7 @@ export const DESIGNATIONS: Record<string, DesignationConfig> = {
     immediateSuperior: 'Senior DOM',
     description: 'Divisional Operations Manager (Divisional-level officer)',
     defaultRoleName: 'DOM',
-    defaultModuleSlugs: ['lc-gates', 'reports', 'cluster', 'manage-users']
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
   },
   'ADOM/AOM': {
     name: 'ADOM/AOM',
@@ -79,7 +95,7 @@ export const DESIGNATIONS: Record<string, DesignationConfig> = {
     immediateSuperior: 'DOM',
     description: 'Assistant Divisional Operations Manager / AOM (Divisional-level officer)',
     defaultRoleName: 'ADOM/AOM',
-    defaultModuleSlugs: ['lc-gates', 'reports', 'cluster', 'manage-users']
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
   },
   'Station Master': {
     name: 'Station Master',
@@ -114,7 +130,7 @@ export const DESIGNATIONS: Record<string, DesignationConfig> = {
     immediateSuperior: 'Principal Chief Engineer',
     description: 'Senior Divisional Engineer (Divisional-level Department Admin)',
     defaultRoleName: 'Senior DEN',
-    defaultModuleSlugs: ['lc-gates', 'reports', 'cluster', 'manage-users']
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
   },
   'DEN': {
     name: 'DEN',
@@ -124,7 +140,7 @@ export const DESIGNATIONS: Record<string, DesignationConfig> = {
     immediateSuperior: 'Senior DEN',
     description: 'Divisional Engineer (Divisional-level officer)',
     defaultRoleName: 'DEN',
-    defaultModuleSlugs: ['lc-gates', 'reports', 'cluster', 'manage-users']
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
   },
   'ADEN': {
     name: 'ADEN',
@@ -134,7 +150,7 @@ export const DESIGNATIONS: Record<string, DesignationConfig> = {
     immediateSuperior: 'DEN',
     description: 'Assistant Divisional Engineer (Sub-Divisional officer)',
     defaultRoleName: 'ADEN',
-    defaultModuleSlugs: ['lc-gates', 'reports', 'cluster', 'manage-users']
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
   },
   'CPWI': {
     name: 'CPWI',
@@ -144,7 +160,7 @@ export const DESIGNATIONS: Record<string, DesignationConfig> = {
     immediateSuperior: 'ADEN',
     description: 'Chief Permanent Way Inspector / SSE P-Way (Senior section in-charge)',
     defaultRoleName: 'CPWI',
-    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users', 'cluster']
+    defaultModuleSlugs: ['lc-gates', 'reports', 'manage-users']
   },
   'PWI': {
     name: 'PWI',

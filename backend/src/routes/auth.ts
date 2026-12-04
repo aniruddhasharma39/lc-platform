@@ -14,6 +14,7 @@ import { validateRegistrationUniqueness } from '../lib/uniqueness';
 import {
   DEPARTMENTS,
   DESIGNATIONS,
+  filterAllowedModulesForUser,
   getDesignationConfig,
   getDesignationsForDepartment,
   isDeveloperUser,
@@ -809,7 +810,10 @@ async function createSession(user: any) {
     },
   });
 
-  let allowedModules = user.role?.roleModules?.map((rm: any) => rm.module?.slug) || [];
+  let allowedModules = filterAllowedModulesForUser(
+    user,
+    user.role?.roleModules?.map((rm: any) => rm.module?.slug) || []
+  );
   if (isDeveloperUser(user)) {
     const allModules = await prisma.module.findMany();
     allowedModules = allModules.map((m: any) => m.slug);
@@ -1375,7 +1379,10 @@ router.get('/me', authenticate, async (req: any, res, next) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    let allowedModules = user.role?.roleModules?.map((rm: any) => rm.module?.slug) || [];
+    let allowedModules = filterAllowedModulesForUser(
+      user,
+      user.role?.roleModules?.map((rm: any) => rm.module?.slug) || []
+    );
     if (isDeveloperUser(user)) {
       const allModules = await prisma.module.findMany();
       allowedModules = allModules.map((m: any) => m.slug);

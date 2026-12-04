@@ -2,7 +2,12 @@ import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../lib/prisma';
-import { isDeveloperUser, verifyGateAccess } from '../lib/railwayHierarchy';
+import {
+  ADMIN_ONLY_MODULE_SLUGS,
+  filterAllowedModulesForUser,
+  isDeveloperUser,
+  verifyGateAccess,
+} from '../lib/railwayHierarchy';
 
 export { isDeveloperUser };
 
@@ -100,7 +105,8 @@ export async function verifyTokenToAuthUser(token: string): Promise<AuthUser> {
       throw new AuthTokenError(401, 'User is invalid or not approved');
     }
 
-    const allowedModules = user.role?.roleModules.map((rm: any) => rm.module.slug) || [];
+    const rawAllowedModules = user.role?.roleModules.map((rm: any) => rm.module.slug) || [];
+    const allowedModules = filterAllowedModulesForUser(user, rawAllowedModules);
 
     return {
       id: user.id,
@@ -153,6 +159,9 @@ export const requireModule = (moduleSlug: string) => {
     if (isDeveloperUser(req.user)) {
       return next(); // Developer always has access
     }
+    if (ADMIN_ONLY_MODULE_SLUGS.has(moduleSlug.trim().toLowerCase())) {
+      return res.status(403).json({ error: 'Forbidden: Admin access required' });
+    }
     if (!req.user?.allowedModules.includes(moduleSlug)) {
       return res.status(403).json({ error: `Forbidden: Access to ${moduleSlug} is required` });
     }
@@ -166,7 +175,10 @@ export const requireAnyModule = (moduleSlugs: string[]) => {
       return next();
     }
     const allowed = req.user?.allowedModules || [];
-    if (!moduleSlugs.some((slug) => allowed.includes(slug))) {
+    const nonAdminCandidates = moduleSlugs.filter(
+      (slug) => !ADMIN_ONLY_MODULE_SLUGS.has(slug.trim().toLowerCase())
+    );
+    if (!nonAdminCandidates.some((slug) => allowed.includes(slug))) {
       return res.status(403).json({ error: `Forbidden: Access to one of [${moduleSlugs.join(', ')}] is required` });
     }
     next();

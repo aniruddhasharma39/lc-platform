@@ -2549,12 +2549,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
               final slug = (m['slug'] ?? '').toString().toLowerCase();
               final name = (m['name'] ?? '').toString().toLowerCase();
               if (slug.contains('scope') || name.contains('scope')) return false;
-              // Device Registry is strictly exclusive to Developer / System Admin
-              if (m['slug'] == 'devices' || m['slug'] == 'device-registry') {
-                final r = (widget.user['role'] ?? '').toString().toLowerCase();
-                return r == 'developer' || r == 'system admin';
+              // Gate Management (cluster) & Device Registry are strictly exclusive to Developer / System Admin
+              if (slug == 'cluster' || slug == 'devices' || slug == 'device-registry') {
+                return _isDeveloper;
               }
-              if (widget.user['role'] == 'Developer') return true;
+              if (_isDeveloper) return true;
               final allowed = widget.user['allowedModules'];
               return allowed is List && allowed.contains(m['slug']);
             }).map((m) {
@@ -2630,8 +2629,12 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     if (_currentView == 'roles') return RolesScreen(user: widget.user);
     if (_currentView == 'branding') return BrandingScreen(user: widget.user);
     if (_currentView == 'registration') return RegistrationBuilderScreen(user: widget.user);
-    if (_currentView == 'cluster') return ClusterMainScreen(user: widget.user);
-    if (_currentView == 'devices' || _currentView == 'device-registry') return DeviceRegistryScreen(user: widget.user);
+    if (_currentView == 'cluster') {
+      return _isDeveloper ? ClusterMainScreen(user: widget.user) : _buildUserDashboard();
+    }
+    if (_currentView == 'devices' || _currentView == 'device-registry') {
+      return _isDeveloper ? DeviceRegistryScreen(user: widget.user) : _buildUserDashboard();
+    }
     if (_currentView == 'profile') return ProfileScreen(user: widget.user);
     
     return Center(child: Text('Module $_currentView not implemented yet.'));
