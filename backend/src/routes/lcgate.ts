@@ -373,9 +373,8 @@ router.get('/dashboard-summary', authenticate, async (req: any, res, next) => {
     );
 
     const configuredGateEntries: any[] = [];
-    const SECONDS_IN_DAY = 86400;
-    // Map<istDateKey, number[]> storing each gate's daily average close duration (in seconds) for that 24h day
-    const dailyGateCloseAverages = new Map<string, number[]>();
+    const globalOpenDurationsSec: number[] = [];
+    const globalClosedIntervalsSec: number[] = [];
 
     for (const { gate, resolved } of configuredGateMeta) {
       const activeMasterIds = new Set<number>(gate.masters.map((m: any) => m.id));
@@ -405,33 +404,40 @@ router.get('/dashboard-summary', authenticate, async (req: any, res, next) => {
       const todayCyclesCount = todayEvents.length;
       totalCyclesToday += todayCyclesCount;
 
-      const allCompleted = scopedEvents.filter((e: any) => e.closedAt && e.durationSeconds && e.durationSeconds > 0);
+      // Compute Avg Open Time (mean closedAt - openedAt per cycle) & Avg Closed Time (mean inter-cycle closed gap next.openedAt - cur.closedAt)
+      const completedAsc = scopedEvents
+        .filter((e: any) => e.closedAt && e.openedAt && new Date(e.closedAt).getTime() > new Date(e.openedAt).getTime())
+        .sort((a: any, b: any) => new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime());
 
-      // Group completed cycle durations by IST day for this gate (24-hour window per day)
-      const gateEventsByDay = new Map<string, number[]>();
-      for (const ev of allCompleted) {
-        const dayKey = toIstDateKey(new Date(ev.openedAt));
-        const clampedSec = Math.min(SECONDS_IN_DAY, Math.max(0, Number(ev.durationSeconds) || 0));
-        if (!gateEventsByDay.has(dayKey)) gateEventsByDay.set(dayKey, []);
-        gateEventsByDay.get(dayKey)!.push(clampedSec);
+      const openDurationsSec: number[] = [];
+      const closedIntervalsSec: number[] = [];
+
+      for (let i = 0; i < completedAsc.length; i++) {
+        const cur = completedAsc[i];
+        const curDurSec = cur.durationSeconds && cur.durationSeconds > 0
+          ? Number(cur.durationSeconds)
+          : Math.max(1, Math.round((new Date(cur.closedAt).getTime() - new Date(cur.openedAt).getTime()) / 1000));
+        openDurationsSec.push(curDurSec);
+        globalOpenDurationsSec.push(curDurSec);
+
+        if (i < completedAsc.length - 1) {
+          const next = completedAsc[i + 1];
+          const closedGapSec = Math.round(
+            (new Date(next.openedAt).getTime() - new Date(cur.closedAt).getTime()) / 1000
+          );
+          if (closedGapSec >= 0) {
+            closedIntervalsSec.push(closedGapSec);
+            globalClosedIntervalsSec.push(closedGapSec);
+          }
+        }
       }
 
-      const gateDailyCloseMeans: number[] = [];
-      for (const [dayKey, durations] of gateEventsByDay.entries()) {
-        const dayGateCloseAvg = Math.round(durations.reduce((a, b) => a + b, 0) / durations.length);
-        gateDailyCloseMeans.push(dayGateCloseAvg);
-        if (!dailyGateCloseAverages.has(dayKey)) dailyGateCloseAverages.set(dayKey, []);
-        dailyGateCloseAverages.get(dayKey)!.push(dayGateCloseAvg);
-      }
-
-      let avgClosedSeconds: number | null = null;
-      let avgOpenSeconds: number | null = null;
-      if (gateDailyCloseMeans.length > 0) {
-        avgClosedSeconds = Math.round(
-          gateDailyCloseMeans.reduce((a, b) => a + b, 0) / gateDailyCloseMeans.length
-        );
-        avgOpenSeconds = Math.max(0, SECONDS_IN_DAY - avgClosedSeconds);
-      }
+      const avgOpenSeconds: number | null = openDurationsSec.length > 0
+        ? Math.round(openDurationsSec.reduce((a, b) => a + b, 0) / openDurationsSec.length)
+        : null;
+      const avgClosedSeconds: number | null = closedIntervalsSec.length > 0
+        ? Math.round(closedIntervalsSec.reduce((a, b) => a + b, 0) / closedIntervalsSec.length)
+        : null;
       const avgOpenFormatted = formatKpiDuration(avgOpenSeconds);
       const avgClosedFormatted = formatKpiDuration(avgClosedSeconds);
 
@@ -496,30 +502,17 @@ router.get('/dashboard-summary', authenticate, async (req: any, res, next) => {
     const totalConfiguredClusters = configuredGateEntries.length;
     const totalUnconfiguredGates = Math.max(0, totalAllGates - totalConfiguredClusters);
 
-    // For each day: avgClose(day) = mean of all gates' daily close averages; avgOpen(day) = 24h - avgClose(day)
-    // Across days: average Day 1, Day 2, ..., Day N
-    const dayCloseValues: number[] = [];
-    const dayOpenValues: number[] = [];
-    for (const gateCloseAvgs of dailyGateCloseAverages.values()) {
-      if (gateCloseAvgs.length === 0) continue;
-      const dayClose = Math.min(
-        SECONDS_IN_DAY,
-        Math.round(gateCloseAvgs.reduce((sum, v) => sum + v, 0) / gateCloseAvgs.length)
-      );
-      const dayOpen = Math.max(0, SECONDS_IN_DAY - dayClose);
-      dayCloseValues.push(dayClose);
-      dayOpenValues.push(dayOpen);
-    }
-
-    const globalAvgClosedSec = dayCloseValues.length > 0
-      ? Math.round(dayCloseValues.reduce((sum, v) => sum + v, 0) / dayCloseValues.length)
-      : null;
-    const globalAvgClosedFormatted = formatKpiDuration(globalAvgClosedSec);
-
-    const globalAvgOpenSec = dayOpenValues.length > 0
-      ? Math.round(dayOpenValues.reduce((sum, v) => sum + v, 0) / dayOpenValues.length)
+    // Global Avg Open Time = mean open cycle duration across completed cycles;
+    // Global Avg Closed Time = mean inter-cycle closed interval across completed cycles.
+    const globalAvgOpenSec = globalOpenDurationsSec.length > 0
+      ? Math.round(globalOpenDurationsSec.reduce((sum, v) => sum + v, 0) / globalOpenDurationsSec.length)
       : null;
     const globalAvgOpenFormatted = formatKpiDuration(globalAvgOpenSec);
+
+    const globalAvgClosedSec = globalClosedIntervalsSec.length > 0
+      ? Math.round(globalClosedIntervalsSec.reduce((sum, v) => sum + v, 0) / globalClosedIntervalsSec.length)
+      : null;
+    const globalAvgClosedFormatted = formatKpiDuration(globalAvgClosedSec);
 
     const responsePayload = {
       totalDevices: totalConfiguredClusters,
