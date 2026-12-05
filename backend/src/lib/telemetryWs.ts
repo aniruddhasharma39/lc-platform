@@ -303,6 +303,35 @@ export async function getGateTelemetryPayload(gateId: number) {
         createdAt: closeTime.toISOString(),
       });
     }
+
+    // If the latest event has closedAt set (gate is currently CLOSED and hasn't reopened yet),
+    // emit an active "In Progress" CLOSE -> (waiting for OPEN) record.
+    if (asc.length > 0) {
+      const lastEv = asc[asc.length - 1];
+      if (lastEv.closedAt) {
+        const closeTime = new Date(new Date(lastEv.closedAt).getTime() + cycleOffsetMs);
+        if (!isLc40 || closeTime.getTime() <= nowMs) {
+          const elapsed = Math.max(0, Math.round((nowMs - closeTime.getTime()) / 1000));
+          operationalCycles.push({
+            id: lastEv.id,
+            gateId: gate.id,
+            masterId: isLc40 ? lc40MasterId : (lastEv.masterId || null),
+            masterSerial: isLc40 ? lc40MasterSerial : (lastEv.masterSerial || null),
+            thingName: isLc40 ? 'LC-40' : (lastEv.thingName || null),
+            openedAt: closeTime.toISOString(),
+            closedAt: null,
+            durationSeconds: elapsed,
+            formattedDuration: formatDurationHuman(elapsed),
+            status: 'OPEN',
+            openedBy: lastEv.closedBy || lastEv.openedBy,
+            closedBy: null,
+            trainNumber: lastEv.trainNumber,
+            remarks: lastEv.remarks,
+            createdAt: closeTime.toISOString(),
+          });
+        }
+      }
+    }
   }
   operationalCycles.sort((a, b) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
 
