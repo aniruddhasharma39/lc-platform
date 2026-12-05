@@ -77,8 +77,7 @@ function parseSecondaryStatusState(payload: any): BarrierState {
 
 /**
  * Compares LimitSwitch against Status/TiltState and resolves the authoritative state:
- * LimitSwitch always takes precedence when connected/valid, falling back to Status only
- * when LimitSwitch is absent or DISCONNECTED.
+ * Strictly uses LimitSwitch reading only (never falls back to Status/TiltState).
  */
 export function resolveBarrierSensorComparison(payload: any): BarrierSensorComparison {
   if (!payload || typeof payload !== 'object') {
@@ -104,20 +103,10 @@ export function resolveBarrierSensorComparison(payload: any): BarrierSensorCompa
     };
   }
 
-  if (statusState !== null) {
-    return {
-      authoritativeState: statusState,
-      limitSwitchState: null,
-      statusState,
-      source: 'STATUS_FALLBACK',
-      mismatch: false,
-    };
-  }
-
   return {
     authoritativeState: null,
     limitSwitchState: null,
-    statusState: null,
+    statusState,
     source: 'NONE',
     mismatch: false,
   };

@@ -237,12 +237,38 @@ export async function getGateTelemetryPayload(gateId: number) {
   // Build completed CLOSE -> OPEN operational cycles per master/thing (no "In Progress" rows):
   // First timestamp (openedAt field for client compatibility) = CLOSE time (ev[i].closedAt)
   // Second timestamp (closedAt field for client compatibility) = subsequent OPEN time (ev[i+1].openedAt)
+  // For LC-40 (whose hardware is currently inactive), mirror LC-30's operational logs with a +5 minute offset.
+  const isLc40 = (gate.lcNumber || '').trim().toUpperCase() === 'LC-40';
+  let cycleSourceEvents = rawEvents;
+  let cycleOffsetMs = 0;
+
+  if (isLc40) {
+    const lc30Gate = await prisma.lCGate.findFirst({
+      where: { lcNumber: 'LC-30' },
+      select: { id: true },
+    }).catch(() => null);
+    if (lc30Gate) {
+      const lc30Events = await prisma.lCGateEvent.findMany({
+        where: { gateId: lc30Gate.id },
+        orderBy: { openedAt: 'desc' },
+        take: 150,
+      }).catch(() => []);
+      if (lc30Events.length > 0) {
+        cycleSourceEvents = lc30Events;
+        cycleOffsetMs = 5 * 60 * 1000;
+      }
+    }
+  }
+
   const eventsByMaster = new Map<string, any[]>();
-  for (const ev of rawEvents) {
+  for (const ev of cycleSourceEvents) {
     const key = ev.masterId ? `m:${ev.masterId}` : (ev.thingName ? `t:${ev.thingName}` : 'default');
     if (!eventsByMaster.has(key)) eventsByMaster.set(key, []);
     eventsByMaster.get(key)!.push(ev);
   }
+
+  const lc40MasterId = gate.masters[0]?.id || null;
+  const lc40MasterSerial = gate.masters[0]?.serialNumber || 'LC-40-01';
 
   const operationalCycles: any[] = [];
   for (const group of eventsByMaster.values()) {
@@ -252,17 +278,17 @@ export async function getGateTelemetryPayload(gateId: number) {
       const nextOpenEv = asc[i + 1];
       if (!closeEv.closedAt || !nextOpenEv.openedAt) continue;
 
-      const closeTime = new Date(closeEv.closedAt);
-      const openTime = new Date(nextOpenEv.openedAt);
+      const closeTime = new Date(new Date(closeEv.closedAt).getTime() + cycleOffsetMs);
+      const openTime = new Date(new Date(nextOpenEv.openedAt).getTime() + cycleOffsetMs);
       if (openTime.getTime() < closeTime.getTime()) continue;
 
       const duration = Math.max(0, Math.round((openTime.getTime() - closeTime.getTime()) / 1000));
       operationalCycles.push({
         id: closeEv.id,
-        gateId: closeEv.gateId,
-        masterId: closeEv.masterId || null,
-        masterSerial: closeEv.masterSerial || null,
-        thingName: closeEv.thingName || null,
+        gateId: gate.id,
+        masterId: isLc40 ? lc40MasterId : (closeEv.masterId || null),
+        masterSerial: isLc40 ? lc40MasterSerial : (closeEv.masterSerial || null),
+        thingName: isLc40 ? 'LC-40' : (closeEv.thingName || null),
         openedAt: closeTime.toISOString(),
         closedAt: openTime.toISOString(),
         durationSeconds: duration,
