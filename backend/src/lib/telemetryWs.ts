@@ -200,36 +200,83 @@ export async function getGateTelemetryPayload(gateId: number) {
   });
 
   const nowMs = Date.now();
-  const operationalCycles = rawEvents.map(ev => {
-    let duration = ev.durationSeconds;
-    if (duration === null || duration === undefined) {
-      if (ev.closedAt) {
-        duration = Math.max(0, Math.round((new Date(ev.closedAt).getTime() - new Date(ev.openedAt).getTime()) / 1000));
-      } else {
-        duration = Math.max(0, Math.round((nowMs - new Date(ev.openedAt).getTime()) / 1000));
-      }
-    }
-    return {
-      id: ev.id,
-      gateId: ev.gateId,
-      masterId: ev.masterId || null,
-      masterSerial: ev.masterSerial || null,
-      thingName: ev.thingName || null,
-      openedAt: ev.openedAt.toISOString(),
-      closedAt: ev.closedAt ? ev.closedAt.toISOString() : null,
-      durationSeconds: duration,
-      formattedDuration: ev.closedAt ? formatDurationHuman(duration) : `${formatDurationHuman(duration)} (In Progress)`,
-      status: ev.status,
-      openedBy: ev.openedBy,
-      closedBy: ev.closedBy,
-      trainNumber: ev.trainNumber,
-      remarks: ev.remarks,
-      createdAt: ev.createdAt.toISOString(),
-    };
-  });
+  // Preserve raw active/last-closed cycle lookup for live gate state
+  const rawActiveOpen = rawEvents.find(ev => ev.status === 'OPEN' || !ev.closedAt);
+  const rawLastClosed = rawEvents.find(ev => ev.closedAt !== null);
 
-  const activeOpenCycle = operationalCycles.find(c => c.status === 'OPEN' || !c.closedAt);
-  const lastClosedCycle = operationalCycles.find(c => c.closedAt !== null);
+  const activeOpenCycle = rawActiveOpen
+    ? {
+        id: rawActiveOpen.id,
+        gateId: rawActiveOpen.gateId,
+        masterId: rawActiveOpen.masterId || null,
+        masterSerial: rawActiveOpen.masterSerial || null,
+        thingName: rawActiveOpen.thingName || null,
+        openedAt: rawActiveOpen.openedAt.toISOString(),
+        closedAt: null,
+        durationSeconds: Math.max(0, Math.round((Date.now() - new Date(rawActiveOpen.openedAt).getTime()) / 1000)),
+        formattedDuration: formatDurationHuman(Math.max(0, Math.round((Date.now() - new Date(rawActiveOpen.openedAt).getTime()) / 1000))),
+        status: rawActiveOpen.status,
+      }
+    : undefined;
+
+  const lastClosedCycle = rawLastClosed && rawLastClosed.closedAt
+    ? {
+        id: rawLastClosed.id,
+        gateId: rawLastClosed.gateId,
+        masterId: rawLastClosed.masterId || null,
+        masterSerial: rawLastClosed.masterSerial || null,
+        thingName: rawLastClosed.thingName || null,
+        openedAt: rawLastClosed.openedAt.toISOString(),
+        closedAt: rawLastClosed.closedAt.toISOString(),
+        durationSeconds: rawLastClosed.durationSeconds ?? Math.max(0, Math.round((new Date(rawLastClosed.closedAt).getTime() - new Date(rawLastClosed.openedAt).getTime()) / 1000)),
+        formattedDuration: formatDurationHuman(rawLastClosed.durationSeconds ?? Math.max(0, Math.round((new Date(rawLastClosed.closedAt).getTime() - new Date(rawLastClosed.openedAt).getTime()) / 1000))),
+        status: rawLastClosed.status,
+      }
+    : undefined;
+
+  // Build completed CLOSE -> OPEN operational cycles per master/thing (no "In Progress" rows):
+  // First timestamp (openedAt field for client compatibility) = CLOSE time (ev[i].closedAt)
+  // Second timestamp (closedAt field for client compatibility) = subsequent OPEN time (ev[i+1].openedAt)
+  const eventsByMaster = new Map<string, any[]>();
+  for (const ev of rawEvents) {
+    const key = ev.masterId ? `m:${ev.masterId}` : (ev.thingName ? `t:${ev.thingName}` : 'default');
+    if (!eventsByMaster.has(key)) eventsByMaster.set(key, []);
+    eventsByMaster.get(key)!.push(ev);
+  }
+
+  const operationalCycles: any[] = [];
+  for (const group of eventsByMaster.values()) {
+    const asc = [...group].sort((a, b) => new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime());
+    for (let i = 0; i < asc.length - 1; i++) {
+      const closeEv = asc[i];
+      const nextOpenEv = asc[i + 1];
+      if (!closeEv.closedAt || !nextOpenEv.openedAt) continue;
+
+      const closeTime = new Date(closeEv.closedAt);
+      const openTime = new Date(nextOpenEv.openedAt);
+      if (openTime.getTime() < closeTime.getTime()) continue;
+
+      const duration = Math.max(0, Math.round((openTime.getTime() - closeTime.getTime()) / 1000));
+      operationalCycles.push({
+        id: closeEv.id,
+        gateId: closeEv.gateId,
+        masterId: closeEv.masterId || null,
+        masterSerial: closeEv.masterSerial || null,
+        thingName: closeEv.thingName || null,
+        openedAt: closeTime.toISOString(),
+        closedAt: openTime.toISOString(),
+        durationSeconds: duration,
+        formattedDuration: formatDurationHuman(duration),
+        status: 'CLOSED',
+        openedBy: closeEv.closedBy || closeEv.openedBy,
+        closedBy: nextOpenEv.openedBy,
+        trainNumber: closeEv.trainNumber || nextOpenEv.trainNumber,
+        remarks: closeEv.remarks,
+        createdAt: closeTime.toISOString(),
+      });
+    }
+  }
+  operationalCycles.sort((a, b) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
 
   // Categorize payloads matching DeviceRegistry 1:1
   const telemetryRecords = telemetries.filter(isGenuineTelemetryPacket);
