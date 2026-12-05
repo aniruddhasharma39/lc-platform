@@ -2070,6 +2070,10 @@ router.get('/:id', authenticate, async (req: any, res, next) => {
     if (!basePayload) return res.status(404).json({ error: 'Gate telemetry not available' });
 
     const telemetryData = buildGateTelemetry(gate);
+    if ((gate.lcNumber || '').trim().toUpperCase() === 'LC-40' && basePayload.currentStatus) {
+      telemetryData.cluster.currentStatus = basePayload.currentStatus as any;
+      telemetryData.cluster.status = basePayload.currentStatus as any;
+    }
     return res.json({
       ...basePayload,
       cluster: telemetryData.cluster,
@@ -2213,6 +2217,10 @@ router.get('/:id/telemetry', authenticate, async (req: any, res, next) => {
     if (!basePayload) return res.status(404).json({ error: 'Gate telemetry not available' });
 
     const telemetryData = buildGateTelemetry(gate);
+    if ((gate.lcNumber || '').trim().toUpperCase() === 'LC-40' && basePayload.currentStatus) {
+      telemetryData.cluster.currentStatus = basePayload.currentStatus as any;
+      telemetryData.cluster.status = basePayload.currentStatus as any;
+    }
     return res.json({
       ...basePayload,
       cluster: telemetryData.cluster,

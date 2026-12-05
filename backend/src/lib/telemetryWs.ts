@@ -486,14 +486,20 @@ export async function getGateTelemetryPayload(gateId: number) {
     }
   }
 
+  // For LC-40, keep live gate status 100% consistent with its active In-Progress CLOSE cycle:
+  // if operationalCycles[0] has closedAt === null (In Progress), LC-40 is CLOSED; otherwise OPEN.
+  const lc40HasActiveClose = isLc40 && operationalCycles.length > 0 && operationalCycles[0].closedAt === null;
+  const effectiveCurrentStatus = isLc40 ? (lc40HasActiveClose ? 'CLOSED' : 'OPEN') : currentStatus;
+  const effectiveIsCurrentlyOpen = isLc40 ? !lc40HasActiveClose : isCurrentlyOpen;
+
   const currentOperationalState = {
-    isCurrentlyOpen,
-    currentStatus,
-    rawReportedStatus: resolveStateFromPayload(latestTele) || currentStatus,
+    isCurrentlyOpen: effectiveIsCurrentlyOpen,
+    currentStatus: effectiveCurrentStatus,
+    rawReportedStatus: resolveStateFromPayload(latestTele) || effectiveCurrentStatus,
     currentStateStartedAt,
     timeInCurrentStateSeconds,
     timeInCurrentStateFormatted: currentStateStartedAt ? formatDurationHuman(timeInCurrentStateSeconds) : '—',
-    activeCycle: isCurrentlyOpen ? (activeOpenCycle || null) : null,
+    activeCycle: effectiveIsCurrentlyOpen ? (activeOpenCycle || null) : null,
     lastClosedCycle: lastClosedCycle || null,
     totalCyclesRecorded: operationalCycles.length,
   };
@@ -521,7 +527,7 @@ export async function getGateTelemetryPayload(gateId: number) {
     deviceStatus,
     isDeviceOnline,
     lastSeenAt: resolvedLastSeen,
-    currentStatus,
+    currentStatus: effectiveCurrentStatus,
     currentOperationalState,
     topic: primaryThingName ? `lc-gate/${primaryThingName}/telemetry` : null,
     counts: {
