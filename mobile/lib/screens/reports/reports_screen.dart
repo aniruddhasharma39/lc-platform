@@ -1114,9 +1114,18 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       } else if (_isDeveloper) {
         queryParams['gateIds'] = 'all';
       }
-      if (_filterStatus != 'ALL') queryParams['status'] = _filterStatus;
-      if (_filterShift != 'ALL') queryParams['shift'] = _filterShift;
-      if (_searchQuery.trim().isNotEmpty) queryParams['search'] = _searchQuery.trim();
+      if (selectedReportType == 'attendance' || selectedReportType == 'attendance_exception') {
+        if (selectedReportType == 'attendance' && _attendanceStatusFilter != 'ALL') {
+          queryParams['status'] = _attendanceStatusFilter;
+        }
+        if (_attendanceSearchQuery.trim().isNotEmpty) {
+          queryParams['search'] = _attendanceSearchQuery.trim();
+        }
+      } else {
+        if (_filterStatus != 'ALL') queryParams['status'] = _filterStatus;
+        if (_filterShift != 'ALL') queryParams['shift'] = _filterShift;
+        if (_searchQuery.trim().isNotEmpty) queryParams['search'] = _searchQuery.trim();
+      }
 
       final uri = Uri.parse('$baseUrl/reports/export').replace(queryParameters: queryParams);
       final res = await ApiClient.instance.get(

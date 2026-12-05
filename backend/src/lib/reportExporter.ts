@@ -2565,9 +2565,9 @@ export async function exportAttendancePdf(
 
   yPos += 48;
 
-  // Table Column Definitions
-  const colX = [36, 100, 220, 290, 360, 470, 560, 650, 740];
-  const colW = [64, 120, 70, 70, 110, 90, 90, 90, 68];
+  // Table Column Definitions (fits within A4 landscape 769.89pt printable width)
+  const colX = [36, 96, 220, 290, 346, 454, 540, 626, 708];
+  const colW = [60, 124, 70, 56, 108, 86, 86, 82, 96];
   const colHeaders = ['Date', 'Staff Name (ID)', 'Role', 'LC Gate', 'Shift', 'Check-In', 'Check-Out', 'Duty Duration', 'Status'];
 
   function drawTableHeader(y: number) {
@@ -2597,22 +2597,22 @@ export async function exportAttendancePdf(
     }
 
     doc.fillColor('#0F172A').fontSize(7.5).font('Helvetica');
-    doc.text(rec.date, colX[0] + 2, yPos + 4, { width: colW[0] - 4, align: 'left' });
-    doc.font('Helvetica-Bold').text(`${rec.user.fullName} (${rec.user.employeeId})`, colX[1] + 2, yPos + 4, { width: colW[1] - 4, align: 'left' });
-    doc.font('Helvetica').text(rec.user.designation, colX[2] + 2, yPos + 4, { width: colW[2] - 4, align: 'left' });
-    doc.text(`${rec.gate.lcNumber}`, colX[3] + 2, yPos + 4, { width: colW[3] - 4, align: 'left' });
-    doc.text(`${rec.shift.code}`, colX[4] + 2, yPos + 4, { width: colW[4] - 4, align: 'left' });
-    doc.text(rec.checkIn ? rec.checkIn.timeFormatted : '-', colX[5] + 2, yPos + 4, { width: colW[5] - 4, align: 'center' });
-    doc.text(rec.checkOut ? rec.checkOut.timeFormatted : (rec.dutyStatus === 'ON_DUTY' ? 'On Duty' : '-'), colX[6] + 2, yPos + 4, { width: colW[6] - 4, align: 'center' });
-    doc.text(rec.totalDurationFormatted, colX[7] + 2, yPos + 4, { width: colW[7] - 4, align: 'center' });
+    doc.text(rec.date, colX[0] + 2, yPos + 5, { width: colW[0] - 4, align: 'left', lineBreak: false, ellipsis: true });
+    doc.font('Helvetica-Bold').text(`${rec.user.fullName} (${rec.user.employeeId})`, colX[1] + 2, yPos + 5, { width: colW[1] - 4, align: 'left', lineBreak: false, ellipsis: true });
+    doc.font('Helvetica').text(rec.user.designation, colX[2] + 2, yPos + 5, { width: colW[2] - 4, align: 'left', lineBreak: false, ellipsis: true });
+    doc.text(`${rec.gate.lcNumber}`, colX[3] + 2, yPos + 5, { width: colW[3] - 4, align: 'left', lineBreak: false, ellipsis: true });
+    doc.text(`${rec.shift.code}`, colX[4] + 2, yPos + 5, { width: colW[4] - 4, align: 'left', lineBreak: false, ellipsis: true });
+    doc.text(rec.checkIn ? rec.checkIn.timeFormatted : '-', colX[5] + 2, yPos + 5, { width: colW[5] - 4, align: 'center', lineBreak: false, ellipsis: true });
+    doc.text(rec.checkOut ? rec.checkOut.timeFormatted : (rec.dutyStatus === 'ON_DUTY' ? 'On Duty' : '-'), colX[6] + 2, yPos + 5, { width: colW[6] - 4, align: 'center', lineBreak: false, ellipsis: true });
+    doc.text(rec.totalDurationFormatted, colX[7] + 2, yPos + 5, { width: colW[7] - 4, align: 'center', lineBreak: false, ellipsis: true });
 
     // Status chip
     if (rec.dutyStatus === 'LATE') {
-      doc.fillColor('#B45309').font('Helvetica-Bold').text('LATE', colX[8] + 2, yPos + 4, { width: colW[8] - 4, align: 'center' });
+      doc.fillColor('#B45309').font('Helvetica-Bold').text('LATE', colX[8] + 2, yPos + 5, { width: colW[8] - 4, align: 'center', lineBreak: false, ellipsis: true });
     } else if (rec.dutyStatus === 'COMPLETED') {
-      doc.fillColor('#15803D').font('Helvetica-Bold').text('DONE', colX[8] + 2, yPos + 4, { width: colW[8] - 4, align: 'center' });
+      doc.fillColor('#15803D').font('Helvetica-Bold').text('DONE', colX[8] + 2, yPos + 5, { width: colW[8] - 4, align: 'center', lineBreak: false, ellipsis: true });
     } else {
-      doc.fillColor('#1D4ED8').font('Helvetica-Bold').text('ON DUTY', colX[8] + 2, yPos + 4, { width: colW[8] - 4, align: 'center' });
+      doc.fillColor('#1D4ED8').font('Helvetica-Bold').text('ON DUTY', colX[8] + 2, yPos + 5, { width: colW[8] - 4, align: 'center', lineBreak: false, ellipsis: true });
     }
 
     doc.rect(36, yPos + rowHeight - 0.5, doc.page.width - 72, 0.5).fill('#E2E8F0');
@@ -2931,8 +2931,8 @@ export async function exportAttendanceExceptionPdf(
 
   yPos += 48;
 
-  const colX = [36, 95, 160, 270, 340, 420, 500, 680];
-  const colW = [59, 65, 110, 70, 80, 80, 180, 128];
+  const colX = [36, 94, 158, 268, 330, 408, 488, 674];
+  const colW = [58, 64, 110, 62, 78, 80, 186, 130];
   const colHeaders = ['Date', 'Severity', 'Staff Name', 'LC Gate', 'Shift', 'Deviation', 'Incident Description', 'Action Protocol'];
 
   function drawExcTableHeader(y: number) {

@@ -150,7 +150,11 @@ function formatMinutesHuman(minutes: number): string {
 /**
  * Scope enforcement helper for Indian Railways hierarchy
  */
-export function buildHierarchyWhereClause(requestingUser: any, baseWhere: any = {}) {
+export function buildHierarchyWhereClause(
+  requestingUser: any,
+  baseWhere: any = {},
+  hasScopedGateFilter = false
+) {
   const roleName = typeof requestingUser?.role === 'string'
     ? requestingUser.role
     : (requestingUser?.role?.name || '');
@@ -163,30 +167,27 @@ export function buildHierarchyWhereClause(requestingUser: any, baseWhere: any = 
     return baseWhere;
   }
 
-  // 2. Station Master: Assigned Station Only
-  if (role.includes('station master') || desig.includes('station master') || role === 'sm') {
-    if (requestingUser.stationId) {
+  // 2. Station Master & PWI / CPWI / SSE (P.WAY):
+  // reports.ts already resolves exact assigned gates (including multi-station CPWI/SM).
+  // Only fall back to single home stationId if caller did not supply scoped gateIds.
+  if (
+    role.includes('station master') || desig.includes('station master') || role === 'sm' ||
+    role.includes('pwi') || desig.includes('pwi') || desig.includes('sse/p.way') || desig.includes('je/p.way')
+  ) {
+    if (!hasScopedGateFilter && requestingUser.stationId) {
       baseWhere.stationId = requestingUser.stationId;
     }
     return baseWhere;
   }
 
-  // 3. PWI / SSE (P.WAY): Section Jurisdiction (Multiple Stations)
-  if (role.includes('pwi') || desig.includes('pwi') || desig.includes('sse/p.way') || desig.includes('je/p.way')) {
-    if (requestingUser.stationId) {
-      baseWhere.stationId = requestingUser.stationId;
-    }
-    return baseWhere;
-  }
-
-  // 4. Divisional Officers (Sr. DOM, DOM, ADOM, Sr. DEN, DEN, ADEN):
+  // 3. Divisional Officers (Sr. DOM, DOM, ADOM, Sr. DEN, DEN, ADEN):
   const userDivision = requestingUser.division;
   if (userDivision && userDivision.toLowerCase() !== 'all divisions' && userDivision.toLowerCase() !== 'all') {
     baseWhere.station = { division: { equals: userDivision, mode: 'insensitive' } };
     return baseWhere;
   }
 
-  // 5. Zonal Officers (GM, PCE):
+  // 4. Zonal Officers (GM, PCE):
   const userZone = requestingUser.zone;
   if (userZone && userZone.toLowerCase() !== 'all zones' && userZone.toLowerCase() !== 'all') {
     baseWhere.station = { zone: { equals: userZone, mode: 'insensitive' } };
@@ -214,7 +215,8 @@ export async function getAttendanceReportData(
     },
   };
 
-  buildHierarchyWhereClause(requestingUser, where);
+  const hasScopedGateFilter = Boolean((filter.gateIds && filter.gateIds.length > 0) || filter.gateId);
+  buildHierarchyWhereClause(requestingUser, where, hasScopedGateFilter);
 
   if (filter.stationId) where.stationId = filter.stationId;
   if (filter.gateIds && filter.gateIds.length > 0) {
@@ -431,9 +433,11 @@ export async function getAttendanceReportData(
     );
   }
 
-  // Filter by status if provided
-  if (filter.statusFilter && filter.statusFilter !== 'ALL') {
-    filteredRecords = filteredRecords.filter(r => r.dutyStatus === filter.statusFilter);
+  // Filter by status if provided (only apply valid attendance duty statuses so gate-event filters like CLOSED never empty the register)
+  const requestedStatus = (filter.statusFilter || filter.status || 'ALL').trim().toUpperCase();
+  const VALID_DUTY_STATUSES = new Set(['COMPLETED', 'ON_DUTY', 'LATE', 'MISSED', 'CHECK_OUT_ONLY']);
+  if (requestedStatus !== 'ALL' && VALID_DUTY_STATUSES.has(requestedStatus)) {
+    filteredRecords = filteredRecords.filter(r => r.dutyStatus === requestedStatus);
   }
 
   const totalSessions = records.length;
@@ -533,7 +537,8 @@ export async function getAttendanceExceptionReportData(
     shiftCode: { not: '-' },
   };
 
-  buildHierarchyWhereClause(requestingUser, rosterWhere);
+  const hasScopedRosterGateFilter = Boolean((filter.gateIds && filter.gateIds.length > 0) || filter.gateId);
+  buildHierarchyWhereClause(requestingUser, rosterWhere, hasScopedRosterGateFilter);
   // GateDutyRoster uses gatemanUserId/activeGatemanUserId instead of userId
   if (rosterWhere.userId !== undefined) {
     const selfUserId = rosterWhere.userId;
@@ -619,8 +624,19 @@ export async function getAttendanceExceptionReportData(
     }
   }
 
+  // Apply optional severity / exceptionType filters
+  let filteredExceptions = exceptions;
+  if (filter.severity && filter.severity.trim().toUpperCase() !== 'ALL') {
+    const sevTarget = filter.severity.trim().toUpperCase();
+    filteredExceptions = filteredExceptions.filter(e => e.severity === sevTarget);
+  }
+  if (filter.type && filter.type.trim().toUpperCase() !== 'ALL') {
+    const typeTarget = filter.type.trim().toUpperCase();
+    filteredExceptions = filteredExceptions.filter(e => e.exceptionType === typeTarget);
+  }
+
   // Sort exceptions: CRITICAL first, then MODERATE, then LOW; then by date descending
-  exceptions.sort((a, b) => {
+  filteredExceptions.sort((a, b) => {
     const sevWeight = { CRITICAL: 3, MODERATE: 2, LOW: 1 };
     if (sevWeight[b.severity] !== sevWeight[a.severity]) {
       return sevWeight[b.severity] - sevWeight[a.severity];
@@ -628,7 +644,7 @@ export async function getAttendanceExceptionReportData(
     return b.date.localeCompare(a.date);
   });
 
-  const totalExceptions = exceptions.length;
+  const totalExceptions = filteredExceptions.length;
   const totalScheduled = scheduledRosters.length || masterData.metrics.totalSessions;
   const complianceScore = totalScheduled > 0
     ? Math.max(0, Math.round(((totalScheduled - unstaffedGateCount - (lateArrivalsCount * 0.5)) / totalScheduled) * 1000) / 10)
@@ -647,7 +663,7 @@ export async function getAttendanceExceptionReportData(
       totalDelayHoursFormatted: formatMinutesHuman(totalDelayMinutes),
       safetyComplianceScore: complianceScore,
     },
-    exceptions,
+    exceptions: filteredExceptions,
   };
 }
 
