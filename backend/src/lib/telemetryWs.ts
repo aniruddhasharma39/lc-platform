@@ -281,8 +281,32 @@ export async function getGateTelemetryPayload(gateId: number) {
       const closeTime = new Date(new Date(closeEv.closedAt).getTime() + cycleOffsetMs);
       const openTime = new Date(new Date(nextOpenEv.openedAt).getTime() + cycleOffsetMs);
       if (openTime.getTime() < closeTime.getTime()) continue;
-      // Never emit future-dated LC-40 records before (LC-30 timestamp + 5m) has elapsed
-      if (isLc40 && (closeTime.getTime() > nowMs || openTime.getTime() > nowMs)) continue;
+      // Never emit future-dated LC-40 records before closeTime has elapsed
+      if (isLc40 && closeTime.getTime() > nowMs) continue;
+
+      // If LC-40 has closed (closeTime <= nowMs) but its shifted reopen (openTime) is still in the future,
+      // emit it as an active "In Progress" record until openTime arrives.
+      if (isLc40 && openTime.getTime() > nowMs) {
+        const elapsed = Math.max(0, Math.round((nowMs - closeTime.getTime()) / 1000));
+        operationalCycles.push({
+          id: closeEv.id,
+          gateId: gate.id,
+          masterId: lc40MasterId,
+          masterSerial: lc40MasterSerial,
+          thingName: 'LC-40',
+          openedAt: closeTime.toISOString(),
+          closedAt: null,
+          durationSeconds: elapsed,
+          formattedDuration: formatDurationHuman(elapsed),
+          status: 'OPEN',
+          openedBy: closeEv.closedBy || closeEv.openedBy,
+          closedBy: null,
+          trainNumber: closeEv.trainNumber || nextOpenEv.trainNumber,
+          remarks: closeEv.remarks,
+          createdAt: closeTime.toISOString(),
+        });
+        continue;
+      }
 
       const duration = Math.max(0, Math.round((openTime.getTime() - closeTime.getTime()) / 1000));
       operationalCycles.push({
