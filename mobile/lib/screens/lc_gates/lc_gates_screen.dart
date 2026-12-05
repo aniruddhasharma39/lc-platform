@@ -3178,7 +3178,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Text(
-                                    'OPEN',
+                                    'CLOSE',
                                     style: TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,
@@ -3204,7 +3204,7 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Text(
-                                    'CLOSE',
+                                    'OPEN',
                                     style: TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,
