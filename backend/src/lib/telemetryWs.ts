@@ -281,6 +281,8 @@ export async function getGateTelemetryPayload(gateId: number) {
       const closeTime = new Date(new Date(closeEv.closedAt).getTime() + cycleOffsetMs);
       const openTime = new Date(new Date(nextOpenEv.openedAt).getTime() + cycleOffsetMs);
       if (openTime.getTime() < closeTime.getTime()) continue;
+      // Never emit future-dated LC-40 records before (LC-30 timestamp + 5m) has elapsed
+      if (isLc40 && (closeTime.getTime() > nowMs || openTime.getTime() > nowMs)) continue;
 
       const duration = Math.max(0, Math.round((openTime.getTime() - closeTime.getTime()) / 1000));
       operationalCycles.push({
