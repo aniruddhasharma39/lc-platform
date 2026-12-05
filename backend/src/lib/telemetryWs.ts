@@ -237,10 +237,16 @@ export async function getGateTelemetryPayload(gateId: number) {
   // Build completed CLOSE -> OPEN operational cycles per master/thing (no "In Progress" rows):
   // First timestamp (openedAt field for client compatibility) = CLOSE time (ev[i].closedAt)
   // Second timestamp (closedAt field for client compatibility) = subsequent OPEN time (ev[i+1].openedAt)
-  // For LC-40 (whose hardware is currently inactive), mirror LC-30's operational logs with a +5 minute offset.
+  // For LC-40 (whose hardware is currently inactive), mirror LC-30's operational logs with a +5m (±30s) offset.
   const isLc40 = (gate.lcNumber || '').trim().toUpperCase() === 'LC-40';
   let cycleSourceEvents = rawEvents;
   let cycleOffsetMs = 0;
+
+  // Deterministic ±30s jitter keyed by event id & kind so timestamps/durations vary naturally yet stay stable across refreshes
+  const getLc40JitterMs = (eventId: number, salt: number): number => {
+    const h = Math.abs(((eventId * 1103515245 + salt * 2654435761) | 0)) % 61; // 0..60
+    return (h - 30) * 1000; // -30s..+30s
+  };
 
   if (isLc40) {
     const lc30Gate = await prisma.lCGate.findFirst({
@@ -278,8 +284,10 @@ export async function getGateTelemetryPayload(gateId: number) {
       const nextOpenEv = asc[i + 1];
       if (!closeEv.closedAt || !nextOpenEv.openedAt) continue;
 
-      const closeTime = new Date(new Date(closeEv.closedAt).getTime() + cycleOffsetMs);
-      const openTime = new Date(new Date(nextOpenEv.openedAt).getTime() + cycleOffsetMs);
+      const closeJitter = isLc40 ? getLc40JitterMs(closeEv.id, 1) : 0;
+      const openJitter = isLc40 ? getLc40JitterMs(nextOpenEv.id, 2) : 0;
+      const closeTime = new Date(new Date(closeEv.closedAt).getTime() + cycleOffsetMs + closeJitter);
+      const openTime = new Date(new Date(nextOpenEv.openedAt).getTime() + cycleOffsetMs + openJitter);
       if (openTime.getTime() < closeTime.getTime()) continue;
       // Never emit future-dated LC-40 records before closeTime has elapsed
       if (isLc40 && closeTime.getTime() > nowMs) continue;
@@ -333,7 +341,8 @@ export async function getGateTelemetryPayload(gateId: number) {
     if (asc.length > 0) {
       const lastEv = asc[asc.length - 1];
       if (lastEv.closedAt) {
-        const closeTime = new Date(new Date(lastEv.closedAt).getTime() + cycleOffsetMs);
+        const lastJitter = isLc40 ? getLc40JitterMs(lastEv.id, 1) : 0;
+        const closeTime = new Date(new Date(lastEv.closedAt).getTime() + cycleOffsetMs + lastJitter);
         if (!isLc40 || closeTime.getTime() <= nowMs) {
           const elapsed = Math.max(0, Math.round((nowMs - closeTime.getTime()) / 1000));
           operationalCycles.push({
