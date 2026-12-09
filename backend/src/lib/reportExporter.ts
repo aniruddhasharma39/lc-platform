@@ -2356,29 +2356,29 @@ export async function exportAttendanceExcel(
   // KPI Summary Strip (Row 8)
   const m = data.metrics;
   const kpiRow = sheet.getRow(8);
-  sheet.mergeCells('A8:C8');
-  sheet.getCell('A8').value = `Total Shifts: ${m.totalSessions} | Completed: ${m.completedSessions} | On Duty: ${m.currentlyOnDuty}`;
+  sheet.mergeCells('A8:D8');
+  sheet.getCell('A8').value = `Total Sessions: ${m.totalSessions} | Completed: ${m.completedSessions} | On Duty: ${m.currentlyOnDuty}`;
   sheet.getCell('A8').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E293B' } };
   sheet.getCell('A8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   sheet.getCell('A8').alignment = { vertical: 'middle' };
 
-  sheet.mergeCells('D8:G8');
-  sheet.getCell('D8').value = `On-Time Compliance: ${m.onTimePercentage}% | Late Check-Ins: ${m.lateSessions}`;
-  sheet.getCell('D8').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF15803D' } };
-  sheet.getCell('D8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-  sheet.getCell('D8').alignment = { vertical: 'middle' };
+  sheet.mergeCells('E8:I8');
+  sheet.getCell('E8').value = `Total Duty Hours: ${m.totalDutyHoursFormatted}`;
+  sheet.getCell('E8').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF15803D' } };
+  sheet.getCell('E8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  sheet.getCell('E8').alignment = { vertical: 'middle' };
 
-  sheet.mergeCells('H8:M8');
-  sheet.getCell('H8').value = `Total Hours Logged: ${m.totalDutyHoursFormatted} | Gates: ${m.reportingGatesCount} | Staff: ${m.reportingStaffCount}`;
-  sheet.getCell('H8').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0369A1' } };
-  sheet.getCell('H8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-  sheet.getCell('H8').alignment = { vertical: 'middle' };
+  sheet.mergeCells('J8:M8');
+  sheet.getCell('J8').value = `Reporting Gates: ${m.reportingGatesCount} | Reporting Staff: ${m.reportingStaffCount}`;
+  sheet.getCell('J8').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0369A1' } };
+  sheet.getCell('J8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  sheet.getCell('J8').alignment = { vertical: 'middle' };
   kpiRow.height = 24;
 
   // Table Column Headers (Row 10)
   const headers = [
     'S.No.', 'Date', 'Staff Name', 'Employee ID', 'Designation',
-    'LC Gate', 'Station', 'Division', 'Scheduled Shift',
+    'LC Gate', 'Station', 'Division', 'Handover / Reliever',
     'Check-In Time', 'Check-Out Time', 'Duty Duration', 'Status'
   ];
 
@@ -2431,7 +2431,7 @@ export async function exportAttendanceExcel(
       rec.gate.lcNumber,
       rec.gate.stationName,
       rec.gate.division,
-      `${rec.shift.name} (${rec.shift.scheduledStart}-${rec.shift.scheduledEnd})`,
+      rec.relieverDescription || 'Gate Duty',
       rec.checkIn ? rec.checkIn.timeFormatted : '-',
       rec.checkOut ? rec.checkOut.timeFormatted : (rec.dutyStatus === 'ON_DUTY' ? 'Still On Duty' : '-'),
       rec.totalDurationFormatted,
@@ -2451,17 +2451,17 @@ export async function exportAttendanceExcel(
       };
       cell.alignment = { vertical: 'middle', horizontal: (vIdx === 0 || vIdx === 1 || vIdx === 9 || vIdx === 10 || vIdx === 11 || vIdx === 12) ? 'center' : 'left' };
 
-      // Highlight Late / Completed status
+      // Highlight Completed / On Duty status
       if (vIdx === 12) {
-        if (v === 'LATE') {
-          cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFB45309' } };
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
-        } else if (v === 'COMPLETED') {
+        if (v === 'COMPLETED') {
           cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF15803D' } };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
         } else if (v === 'ON_DUTY') {
           cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1D4ED8' } };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+        } else {
+          cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFB45309' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
         }
       }
     });
@@ -2553,11 +2553,11 @@ export async function exportAttendancePdf(
 
   doc.fillColor('#0F172A').fontSize(9).font('Helvetica-Bold')
     .text(`Period: ${data.startDateStr} to ${data.endDateStr}`, 46, yPos + 6)
-    .text(`Total Shifts: ${m.totalSessions} (Completed: ${m.completedSessions}, On Duty: ${m.currentlyOnDuty})`, 46, yPos + 20);
+    .text(`Total Sessions: ${m.totalSessions} (Completed: ${m.completedSessions}, On Duty: ${m.currentlyOnDuty})`, 46, yPos + 20);
 
   doc.fillColor('#0F172A').fontSize(9).font('Helvetica-Bold')
-    .text(`Compliance: ${m.onTimePercentage}% On-Time (${m.lateSessions} Late)`, doc.page.width * 0.40, yPos + 6)
-    .text(`Total Hours: ${m.totalDutyHoursFormatted}`, doc.page.width * 0.40, yPos + 20);
+    .text(`Mode: Roster-Free Gate Biometrics`, doc.page.width * 0.42, yPos + 6)
+    .text(`Total Duty Hours: ${m.totalDutyHoursFormatted}`, doc.page.width * 0.42, yPos + 20);
 
   doc.fillColor('#0F172A').fontSize(9).font('Helvetica-Bold')
     .text(`Reporting Gates: ${m.reportingGatesCount}`, doc.page.width * 0.74, yPos + 6)
@@ -2568,7 +2568,7 @@ export async function exportAttendancePdf(
   // Table Column Definitions (fits within A4 landscape 769.89pt printable width)
   const colX = [36, 96, 220, 290, 346, 454, 540, 626, 708];
   const colW = [60, 124, 70, 56, 108, 86, 86, 82, 96];
-  const colHeaders = ['Date', 'Staff Name (ID)', 'Role', 'LC Gate', 'Shift', 'Check-In', 'Check-Out', 'Duty Duration', 'Status'];
+  const colHeaders = ['Date', 'Staff Name (ID)', 'Role', 'LC Gate', 'Handover', 'Check-In', 'Check-Out', 'Duty Duration', 'Status'];
 
   function drawTableHeader(y: number) {
     doc.rect(36, y, doc.page.width - 72, 18).fill(HEADER_BG);
@@ -2601,18 +2601,18 @@ export async function exportAttendancePdf(
     doc.font('Helvetica-Bold').text(`${rec.user.fullName} (${rec.user.employeeId})`, colX[1] + 2, yPos + 5, { width: colW[1] - 4, align: 'left', lineBreak: false, ellipsis: true });
     doc.font('Helvetica').text(rec.user.designation, colX[2] + 2, yPos + 5, { width: colW[2] - 4, align: 'left', lineBreak: false, ellipsis: true });
     doc.text(`${rec.gate.lcNumber}`, colX[3] + 2, yPos + 5, { width: colW[3] - 4, align: 'left', lineBreak: false, ellipsis: true });
-    doc.text(`${rec.shift.code}`, colX[4] + 2, yPos + 5, { width: colW[4] - 4, align: 'left', lineBreak: false, ellipsis: true });
+    doc.text(rec.relieverDescription || 'Gate Duty', colX[4] + 2, yPos + 5, { width: colW[4] - 4, align: 'left', lineBreak: false, ellipsis: true });
     doc.text(rec.checkIn ? rec.checkIn.timeFormatted : '-', colX[5] + 2, yPos + 5, { width: colW[5] - 4, align: 'center', lineBreak: false, ellipsis: true });
     doc.text(rec.checkOut ? rec.checkOut.timeFormatted : (rec.dutyStatus === 'ON_DUTY' ? 'On Duty' : '-'), colX[6] + 2, yPos + 5, { width: colW[6] - 4, align: 'center', lineBreak: false, ellipsis: true });
     doc.text(rec.totalDurationFormatted, colX[7] + 2, yPos + 5, { width: colW[7] - 4, align: 'center', lineBreak: false, ellipsis: true });
 
     // Status chip
-    if (rec.dutyStatus === 'LATE') {
-      doc.fillColor('#B45309').font('Helvetica-Bold').text('LATE', colX[8] + 2, yPos + 5, { width: colW[8] - 4, align: 'center', lineBreak: false, ellipsis: true });
-    } else if (rec.dutyStatus === 'COMPLETED') {
+    if (rec.dutyStatus === 'COMPLETED') {
       doc.fillColor('#15803D').font('Helvetica-Bold').text('DONE', colX[8] + 2, yPos + 5, { width: colW[8] - 4, align: 'center', lineBreak: false, ellipsis: true });
-    } else {
+    } else if (rec.dutyStatus === 'ON_DUTY') {
       doc.fillColor('#1D4ED8').font('Helvetica-Bold').text('ON DUTY', colX[8] + 2, yPos + 5, { width: colW[8] - 4, align: 'center', lineBreak: false, ellipsis: true });
+    } else {
+      doc.fillColor('#B45309').font('Helvetica-Bold').text(rec.dutyStatus, colX[8] + 2, yPos + 5, { width: colW[8] - 4, align: 'center', lineBreak: false, ellipsis: true });
     }
 
     doc.rect(36, yPos + rowHeight - 0.5, doc.page.width - 72, 0.5).fill('#E2E8F0');
@@ -2645,7 +2645,7 @@ export function exportAttendanceCsv(
 ) {
   const headers = [
     'S.No.', 'Date', 'Staff Name', 'Employee ID', 'Designation',
-    'LC Gate', 'Station', 'Division', 'Scheduled Shift',
+    'LC Gate', 'Station', 'Division', 'Handover / Reliever',
     'Check-In Time', 'Check-Out Time', 'Duty Duration', 'Status'
   ];
   const lines: string[] = [headers.map(h => `"${h}"`).join(',')];
@@ -2660,7 +2660,7 @@ export function exportAttendanceCsv(
       rec.gate.lcNumber,
       rec.gate.stationName,
       rec.gate.division,
-      `${rec.shift.name} (${rec.shift.scheduledStart}-${rec.shift.scheduledEnd})`,
+      rec.relieverDescription || 'Gate Duty',
       rec.checkIn ? rec.checkIn.timeFormatted : '-',
       rec.checkOut ? rec.checkOut.timeFormatted : (rec.dutyStatus === 'ON_DUTY' ? 'Still On Duty' : '-'),
       rec.totalDurationFormatted,
@@ -2709,7 +2709,7 @@ export async function exportAttendanceExceptionExcel(
   // Row 2: Title
   sheet.mergeCells(`A2:${lastColLetter}2`);
   const r2 = sheet.getCell('A2');
-  r2.value = 'INDIAN RAILWAYS — LEVEL CROSSING ATTENDANCE EXCEPTION & DELAY AUDIT';
+  r2.value = 'INDIAN RAILWAYS — LEVEL CROSSING ATTENDANCE EXCEPTION AUDIT';
   r2.font = { name: 'Calibri', size: 15, bold: true, color: { argb: 'FFFFFFFF' } };
   r2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF003580' } };
   r2.alignment = { horizontal: 'center', vertical: 'middle' };
@@ -2718,7 +2718,7 @@ export async function exportAttendanceExceptionExcel(
   // Row 3: Subtitle
   sheet.mergeCells(`A3:${lastColLetter}3`);
   const r3 = sheet.getCell('A3');
-  r3.value = `Critical Safety Deviations, Unstaffed Gates & Reporting Delays (${data.startDateStr} to ${data.endDateStr})`;
+  r3.value = `Unmanned Gates, >12h Extended Duties, Offline Sync Rejections & Emergency Releases (${data.startDateStr} to ${data.endDateStr})`;
   r3.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFDC2626' } };
   r3.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
   r3.alignment = { horizontal: 'center', vertical: 'middle' };
@@ -2741,19 +2741,19 @@ export async function exportAttendanceExceptionExcel(
   const m = data.metrics;
   const kpiRow = sheet.getRow(8);
   sheet.mergeCells('A8:C8');
-  sheet.getCell('A8').value = `Total Exceptions: ${m.totalExceptions} | Late Arrivals: ${m.lateArrivalsCount}`;
+  sheet.getCell('A8').value = `Total Exceptions: ${m.totalExceptions} | Extended Duty (>12h): ${m.extendedDutyCount ?? m.lateArrivalsCount}`;
   sheet.getCell('A8').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF991B1B' } };
   sheet.getCell('A8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
   sheet.getCell('A8').alignment = { vertical: 'middle' };
 
   sheet.mergeCells('D8:G8');
-  sheet.getCell('D8').value = `CRITICAL Unstaffed Gates: ${m.unstaffedGateCount} | Geofence Breaches: ${m.geofenceBreachCount}`;
+  sheet.getCell('D8').value = `CRITICAL Unmanned Gates: ${m.unstaffedGateCount} | Offline Rejected: ${m.offlineRejectedCount ?? 0}`;
   sheet.getCell('D8').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFDC2626' } };
   sheet.getCell('D8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
   sheet.getCell('D8').alignment = { vertical: 'middle' };
 
   sheet.mergeCells('H8:L8');
-  sheet.getCell('H8').value = `Total Delay Accumulated: ${m.totalDelayHoursFormatted} | Safety Compliance: ${m.safetyComplianceScore}%`;
+  sheet.getCell('H8').value = `Excess >12h: ${m.totalDelayHoursFormatted} | Force Closures: ${m.supervisorForceCheckoutCount ?? 0} | Safety: ${m.safetyComplianceScore}%`;
   sheet.getCell('H8').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
   sheet.getCell('H8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   sheet.getCell('H8').alignment = { vertical: 'middle' };
@@ -2762,7 +2762,7 @@ export async function exportAttendanceExceptionExcel(
   // Table Column Headers (Row 10)
   const headers = [
     'S.No.', 'Date', 'Severity', 'Exception Category', 'Staff Name',
-    'Emp ID', 'LC Gate', 'Station', 'Shift Schedule', 'Delay / Deviation', 'Incident Description', 'Action Protocol'
+    'Emp ID', 'LC Gate', 'Station', 'Event Source', 'Details / Duration', 'Incident Description', 'Action Protocol'
   ];
 
   const headerRow = sheet.getRow(10);
@@ -2808,11 +2808,11 @@ export async function exportAttendanceExceptionExcel(
       exc.date,
       exc.severity,
       exc.severityLabel,
-      exc.user?.fullName || 'Unassigned',
+      exc.user?.fullName || 'No Gateman On Duty',
       exc.user?.employeeId || '-',
       exc.gate.lcNumber,
       exc.gate.stationName,
-      `${exc.shift.name} (${exc.shift.scheduledStart}-${exc.shift.scheduledEnd})`,
+      exc.shift.name,
       exc.delayFormatted,
       exc.description,
       exc.correctiveAction,
@@ -2919,21 +2919,21 @@ export async function exportAttendanceExceptionPdf(
 
   doc.fillColor('#991B1B').fontSize(9).font('Helvetica-Bold')
     .text(`Period: ${data.startDateStr} to ${data.endDateStr}`, 46, yPos + 6)
-    .text(`Total Exceptions: ${m.totalExceptions} (${m.lateArrivalsCount} Late Arrivals)`, 46, yPos + 20);
+    .text(`Total Exceptions: ${m.totalExceptions} (${m.extendedDutyCount ?? m.lateArrivalsCount} Extended >12h)`, 46, yPos + 20);
 
   doc.fillColor('#991B1B').fontSize(9).font('Helvetica-Bold')
-    .text(`CRITICAL Unstaffed Gates: ${m.unstaffedGateCount}`, doc.page.width * 0.40, yPos + 6)
-    .text(`Geofence Breaches: ${m.geofenceBreachCount}`, doc.page.width * 0.40, yPos + 20);
+    .text(`CRITICAL Unmanned Gates: ${m.unstaffedGateCount}`, doc.page.width * 0.40, yPos + 6)
+    .text(`Offline Rejected: ${m.offlineRejectedCount ?? 0} | Force Closes: ${m.supervisorForceCheckoutCount ?? 0}`, doc.page.width * 0.40, yPos + 20);
 
   doc.fillColor('#991B1B').fontSize(9).font('Helvetica-Bold')
-    .text(`Total Accumulated Delay: ${m.totalDelayHoursFormatted}`, doc.page.width * 0.70, yPos + 6)
+    .text(`Total Excess (>12h): ${m.totalDelayHoursFormatted}`, doc.page.width * 0.70, yPos + 6)
     .text(`Safety Compliance Score: ${m.safetyComplianceScore}%`, doc.page.width * 0.70, yPos + 20);
 
   yPos += 48;
 
   const colX = [36, 94, 158, 268, 330, 408, 488, 674];
   const colW = [58, 64, 110, 62, 78, 80, 186, 130];
-  const colHeaders = ['Date', 'Severity', 'Staff Name', 'LC Gate', 'Shift', 'Deviation', 'Incident Description', 'Action Protocol'];
+  const colHeaders = ['Date', 'Severity', 'Staff Name', 'LC Gate', 'Source', 'Details', 'Incident Description', 'Action Protocol'];
 
   function drawExcTableHeader(y: number) {
     doc.rect(36, y, doc.page.width - 72, 18).fill('#991B1B');
@@ -2969,7 +2969,7 @@ export async function exportAttendanceExceptionPdf(
       .text(exc.severity, colX[1] + 2, yPos + 5, { width: colW[1] - 4, align: 'center' });
 
     doc.fillColor('#0F172A').font('Helvetica')
-      .text(exc.user?.fullName || 'Unassigned', colX[2] + 2, yPos + 5, { width: colW[2] - 4 });
+      .text(exc.user?.fullName || 'No Gateman On Duty', colX[2] + 2, yPos + 5, { width: colW[2] - 4 });
 
     doc.text(exc.gate.lcNumber, colX[3] + 2, yPos + 5, { width: colW[3] - 4, align: 'center' });
     doc.text(exc.shift.code, colX[4] + 2, yPos + 5, { width: colW[4] - 4 });
@@ -3011,7 +3011,7 @@ export function exportAttendanceExceptionCsv(
 ) {
   const headers = [
     'S.No.', 'Date', 'Severity', 'Exception Category', 'Staff Name',
-    'Emp ID', 'LC Gate', 'Station', 'Shift Schedule', 'Delay / Deviation', 'Incident Description', 'Action Protocol'
+    'Emp ID', 'LC Gate', 'Station', 'Event Source', 'Details / Duration', 'Incident Description', 'Action Protocol'
   ];
   const lines: string[] = [headers.map(h => `"${h}"`).join(',')];
 
@@ -3021,11 +3021,11 @@ export function exportAttendanceExceptionCsv(
       exc.date,
       exc.severity,
       exc.severityLabel,
-      exc.user?.fullName || 'Unassigned',
+      exc.user?.fullName || 'No Gateman On Duty',
       exc.user?.employeeId || '-',
       exc.gate.lcNumber,
       exc.gate.stationName,
-      `${exc.shift.name} (${exc.shift.scheduledStart}-${exc.shift.scheduledEnd})`,
+      exc.shift.name,
       exc.delayFormatted,
       exc.description,
       exc.correctiveAction,

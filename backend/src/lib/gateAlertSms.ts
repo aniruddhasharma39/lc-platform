@@ -523,7 +523,7 @@ async function dispatchConfirmedGateAlert(params: {
   };
 
   if (smsRecipients.length === 0) {
-    console.log(`⚠️ [GATE STATE ALERT] No eligible APPROVED users with valid mobile numbers found for gate ${effectiveLcNumber}.`);
+    console.log(`ℹ️ [GATE STATE ALERT] Gate state SMS alerts disabled / no SMS recipients for gate ${effectiveLcNumber}. FCM push dispatched: ${dispatchedPushCount}.`);
     const emailAlertResult = await checkAndDispatchGateStateEmailAlert(enrichedEmailOptions).catch((err) => {
       console.error("❌ [GATE STATE ALERT] Error dispatching email alerts:", err?.message || err);
       return null;
@@ -532,7 +532,7 @@ async function dispatchConfirmedGateAlert(params: {
       dispatched: 0,
       dispatchedPush: dispatchedPushCount,
       dispatchedEmails: emailAlertResult?.dispatched || 0,
-      reason: 'NO_ELIGIBLE_APPROVED_USERS',
+      reason: 'SMS_DISABLED',
       emailResults: emailAlertResult?.results || []
     };
   }

@@ -29,11 +29,9 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
   String _todayDate = '';
   int _gateCount = 0;
 
-  // Pending Manual Fallback Requests
-  List<dynamic> _pendingRequests = [];
   bool _isProcessingAction = false;
 
-  // PWI/CPWI Authority Check for Face Re-Enrollment Approvals
+  // PWI/CPWI/Admin Authority Check for Emergency End Duty & Face Re-Enrollment Approvals
   bool get _canApproveReenrollment {
     final role = (widget.user['role'] ?? '').toString().toLowerCase();
     final desig = (widget.user['designation'] ?? '').toString().toLowerCase();
@@ -59,7 +57,6 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
     setState(() => _isLoading = true);
     final futures = <Future>[
       _fetchStationMatrix(),
-      _fetchPendingManualRequests(),
     ];
     if (_canApproveReenrollment) {
       futures.add(_fetchPendingReenrollments());
@@ -97,50 +94,43 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
     }
   }
 
-  Future<void> _fetchPendingManualRequests() async {
-    try {
-      final res = await ApiClient.instance.get(
-        '$baseUrl/attendance/pending-manual',
-        fallbackToken: widget.token,
-      );
+  Future<void> _promptEmergencyEndDuty({
+    required int userId,
+    required String staffName,
+    required int gateId,
+    required String gateLabel,
+  }) async {
+    final reason = await showDialog<String?>(
+      context: context,
+      builder: (_) => _EmergencyEndDutyDialog(
+        staffName: staffName,
+        gateLabel: gateLabel,
+      ),
+    );
+    if (reason == null) return;
 
-      if (res.statusCode == 200) {
-        final data = json.decode(res.body);
-        if (mounted) {
-          setState(() {
-            _pendingRequests = List.from(data['requests'] ?? []);
-          });
-        }
-      }
-    } catch (e) {
-      debugPrint('Error fetching pending manual requests: $e');
-    }
-  }
-
-  Future<void> _handleReviewRequest(int requestId, String action) async {
     setState(() => _isProcessingAction = true);
     try {
       final res = await ApiClient.instance.post(
-        '$baseUrl/attendance/approve-manual/$requestId',
+        '$baseUrl/attendance/supervisor-force-checkout',
         headers: const {'Content-Type': 'application/json'},
-        body: json.encode({'action': action}),
+        body: json.encode({
+          'userId': userId,
+          'gateId': gateId,
+          'reason': reason,
+        }),
         fallbackToken: widget.token,
       );
-
       if (!mounted) return;
-
       if (res.statusCode >= 200 && res.statusCode < 300) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Attendance request ${action == 'APPROVE' ? 'approved' : 'rejected'} successfully'),
-            backgroundColor: action == 'APPROVE' ? const Color(0xFF16A34A) : Colors.red,
-          ),
+          SnackBar(content: Text('Emergency End Duty completed for $staffName'), backgroundColor: const Color(0xFF16A34A)),
         );
         await _fetchAllData();
       } else {
         final data = json.decode(res.body);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['error'] ?? 'Review action failed'), backgroundColor: Colors.red),
+          SnackBar(content: Text(data['error'] ?? 'Failed to force close duty'), backgroundColor: Colors.red),
         );
       }
     } catch (e) {
@@ -253,7 +243,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
   }
 
   Widget _buildSectionSwitcher() {
-    final totalRequests = _pendingRequests.length + (_canApproveReenrollment ? _pendingReenrollments.length : 0);
+    final totalRequests = _canApproveReenrollment ? _pendingReenrollments.length : 0;
     return Container(
       color: Colors.white,
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
@@ -261,7 +251,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
         children: [
           _buildSectionPill('Gates ($_gateCount)', 0),
           const SizedBox(width: 10),
-          _buildSectionPill('Requests ($totalRequests)', 1),
+          _buildSectionPill('Face Requests ($totalRequests)', 1),
         ],
       ),
     );
@@ -392,22 +382,18 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
         ? _gateMatrix
         : _gateMatrix.where((g) => g['gateId'] == _selectedGateId).toList();
 
-    // Metric Summary Counters
-    int presentCount = 0;
-    int lateCount = 0;
-    int unstaffedCount = 0;
-    int manualCount = 0;
+    // Live Gate Staffing Counters (Roster-Free)
+    int staffedGates = 0;
+    int unmannedGates = 0;
+    int totalOnDuty = 0;
 
     for (final g in visibleGates) {
-      final s = (g['currentStatus'] ?? 'UNSTAFFED').toString().toUpperCase();
-      if (s == 'PRESENT' || s == 'MANUAL_APPROVED' || s == 'COMPLETED') {
-        presentCount++;
-      } else if (s == 'LATE') {
-        lateCount++;
-      } else if (s == 'MANUAL_PENDING') {
-        manualCount++;
+      final count = (g['onDutyCount'] as num?)?.toInt() ?? 0;
+      if (count > 0) {
+        staffedGates++;
+        totalOnDuty += count;
       } else {
-        unstaffedCount++;
+        unmannedGates++;
       }
     }
 
@@ -418,22 +404,19 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
         children: [
           _buildStationSelector(),
           _buildGateFilter(),
-          // KPI Counter Strip
           Row(
             children: [
-              _buildMiniMetric('Present', '$presentCount', const Color(0xFF16A34A)),
+              _buildMiniMetric('Staffed Gates', '$staffedGates', const Color(0xFF16A34A)),
               const SizedBox(width: 8),
-              _buildMiniMetric('Late', '$lateCount', const Color(0xFFD97706)),
+              _buildMiniMetric('Unmanned', '$unmannedGates', const Color(0xFFDC2626)),
               const SizedBox(width: 8),
-              _buildMiniMetric('No Gateman', '$unstaffedCount', const Color(0xFFDC2626)),
-              const SizedBox(width: 8),
-              _buildMiniMetric('Pending', '$manualCount', const Color(0xFFEA580C)),
+              _buildMiniMetric('On Duty Now', '$totalOnDuty', const Color(0xFF0284C7)),
             ],
           ),
           const SizedBox(height: 16),
 
           Text(
-            'Today • $_todayDate',
+            'Live Gate Staffing • $_todayDate',
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
           ),
           const SizedBox(height: 10),
@@ -476,49 +459,16 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
   }
 
   Widget _buildGateMatrixCard(dynamic gate) {
-    final status = (gate['currentStatus'] ?? 'UNSTAFFED').toString();
+    final gateId = (gate['gateId'] as num?)?.toInt() ?? 0;
     final lcNumber = _formatLcNumber(gate['lcNumber']);
     final locationName = gate['locationName'] ?? '';
-    final gateman = gate['assignedGateman'] ?? 'Unassigned';
-    final shift = gate['shiftName'] ?? 'No Shift';
-    final times = gate['shiftTimes'];
-    final score = gate['similarityScore'];
+    final onDutyStaff = (gate['onDutyStaff'] as List?) ?? [];
+    final onDutyCount = (gate['onDutyCount'] as num?)?.toInt() ?? onDutyStaff.length;
+    final bool isStaffed = onDutyCount > 0;
 
-    Color statusColor;
-    String statusLabel;
-    IconData statusIcon;
-
-    switch (status) {
-      case 'PRESENT':
-        statusColor = const Color(0xFF16A34A);
-        statusLabel = 'Checked In (On Time)';
-        statusIcon = Icons.check_circle_rounded;
-        break;
-      case 'LATE':
-        statusColor = const Color(0xFFD97706);
-        statusLabel = 'Late Check-In';
-        statusIcon = Icons.warning_amber_rounded;
-        break;
-      case 'MANUAL_PENDING':
-        statusColor = const Color(0xFFEA580C);
-        statusLabel = 'Manual Approval Pending';
-        statusIcon = Icons.hourglass_top_rounded;
-        break;
-      case 'MANUAL_APPROVED':
-        statusColor = const Color(0xFF0284C7);
-        statusLabel = 'Approved (Manual)';
-        statusIcon = Icons.thumb_up_alt_rounded;
-        break;
-      case 'COMPLETED':
-        statusColor = const Color(0xFF2563EB);
-        statusLabel = 'Shift Completed';
-        statusIcon = Icons.task_alt_rounded;
-        break;
-      default:
-        statusColor = const Color(0xFFDC2626);
-        statusLabel = 'No Gateman';
-        statusIcon = Icons.error_outline_rounded;
-    }
+    final Color statusColor = isStaffed ? const Color(0xFF16A34A) : const Color(0xFFDC2626);
+    final String statusLabel = isStaffed ? '$onDutyCount On Duty' : 'Unmanned (0 On Duty)';
+    final IconData statusIcon = isStaffed ? Icons.check_circle_rounded : Icons.error_outline_rounded;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -526,7 +476,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        border: Border.all(color: isStaffed ? const Color(0xFFE2E8F0) : const Color(0xFFFCA5A5)),
         boxShadow: [
           BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 6, offset: const Offset(0, 2)),
         ],
@@ -537,25 +487,30 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0D47A1).withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(6),
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0D47A1).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        lcNumber,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0D47A1)),
+                      ),
                     ),
-                    child: Text(
-                      lcNumber,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0D47A1)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        locationName,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF1E293B)),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    locationName,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF1E293B)),
-                  ),
-                ],
+                  ],
+                ),
               ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -564,6 +519,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(statusIcon, size: 12, color: statusColor),
                     const SizedBox(width: 4),
@@ -577,38 +533,74 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
             ],
           ),
           const SizedBox(height: 10),
+          if (!isStaffed)
+            const Text(
+              'No gateman currently checked in at this gate.',
+              style: TextStyle(fontSize: 12, color: Color(0xFFB91C1C), fontStyle: FontStyle.italic),
+            )
+          else
+            ...onDutyStaff.map((staff) {
+              final uid = (staff['userId'] as num).toInt();
+              final sName = (staff['fullName'] ?? 'Gateman').toString();
+              final empId = (staff['employeeId'] ?? '').toString();
+              final elapsed = (staff['elapsedMinutes'] as num?)?.toInt() ?? 0;
+              final score = staff['similarityScore'];
+              final hrs = elapsed ~/ 60;
+              final mins = elapsed % 60;
+              final isOver12h = elapsed > 720;
 
-          // Rostered Gateman & Shift Times
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.person_rounded, size: 15, color: Color(0xFF64748B)),
-                  const SizedBox(width: 5),
-                  Text(gateman, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155))),
-                ],
-              ),
-              Text(
-                times != null ? '$shift ($times)' : shift,
-                style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
-              ),
-            ],
-          ),
-
-          if (score != null) ...[
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                const Icon(Icons.verified_user_rounded, size: 14, color: Color(0xFF16A34A)),
-                const SizedBox(width: 5),
-                Text(
-                  'Biometric Match: $score%',
-                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF15803D), fontWeight: FontWeight.w600),
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: isOver12h ? const Color(0xFFFEF2F2) : const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: isOver12h ? const Color(0xFFFCA5A5) : const Color(0xFFE2E8F0)),
                 ),
-              ],
-            ),
-          ],
+                child: Row(
+                  children: [
+                    const Icon(Icons.person_rounded, size: 18, color: Color(0xFF16A34A)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$sName ($empId)',
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                          ),
+                          Text(
+                            'Duration: ${hrs}h ${mins}m${isOver12h ? ' ⚠ >12h' : ''}${score != null ? ' • Match: $score%' : ''}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isOver12h ? const Color(0xFFDC2626) : const Color(0xFF64748B),
+                              fontWeight: isOver12h ? FontWeight.bold : FontWeight.normal,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_canApproveReenrollment)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFFDC2626),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                        icon: const Icon(Icons.emergency_rounded, size: 16),
+                        label: const Text('End Duty', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                        onPressed: _isProcessingAction
+                            ? null
+                            : () => _promptEmergencyEndDuty(
+                                  userId: uid,
+                                  staffName: sName,
+                                  gateId: gateId,
+                                  gateLabel: lcNumber,
+                                ),
+                      ),
+                  ],
+                ),
+              );
+            }),
         ],
       ),
     );
@@ -616,7 +608,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
 
   Widget _buildCombinedRequestsTab() {
     final reenrollList = _canApproveReenrollment ? _pendingReenrollments : const <dynamic>[];
-    if (_pendingRequests.isEmpty && reenrollList.isEmpty) {
+    if (reenrollList.isEmpty) {
       return RefreshIndicator(
         onRefresh: _fetchAllData,
         child: ListView(
@@ -626,7 +618,7 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
             const SizedBox(height: 12),
             const Center(
               child: Text(
-                'No pending requests',
+                'No pending face re-enrollment requests',
                 style: TextStyle(color: Colors.black54, fontSize: 14, fontWeight: FontWeight.w600),
               ),
             ),
@@ -640,238 +632,10 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          ..._pendingRequests.map((req) => _buildManualRequestCard(req)),
           ...reenrollList.map((req) => _buildReenrollRequestCard(req)),
         ],
       ),
     );
-  }
-
-  Widget _buildManualRequestCard(dynamic req) {
-          final reqId = req['id'];
-          final user = req['user'] ?? {};
-          final gate = req['gate'] ?? {};
-          final reason = req['fallbackReason'] ?? 'Low-light or network timeout';
-          final type = req['type'] ?? 'CHECK_IN';
-          final selfieUrl = req['selfieUrl'];
-
-          return Container(
-            margin: const EdgeInsets.only(bottom: 14),
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFFED7AA), width: 1.5),
-              boxShadow: [
-                BoxShadow(color: Colors.orange.withValues(alpha: 0.05), blurRadius: 8, offset: const Offset(0, 2)),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        CircleAvatar(
-                          backgroundColor: const Color(0xFFEA580C),
-                          radius: 16,
-                          child: Text(
-                            (user['fullName'] ?? 'G')[0].toUpperCase(),
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(user['fullName'] ?? 'Gateman', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                            Text('Emp ID: ${user['employeeId'] ?? 'N/A'}', style: const TextStyle(fontSize: 11.5, color: Colors.grey)),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFF7ED),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFFDBA74)),
-                      ),
-                      child: Text(
-                        type == 'CHECK_IN' ? 'Check-In' : 'Check-Out',
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFC2410C)),
-                      ),
-                    ),
-                  ],
-                ),
-                const Divider(height: 20),
-
-                // Gate & Reason details
-                Row(
-                  children: [
-                    const Icon(Icons.meeting_room_outlined, size: 16, color: Color(0xFF0D47A1)),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Gate: ${_formatLcNumber(gate['lcNumber'])} (${gate['locationName'] ?? 'Station'})',
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF1E293B)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                  ),
-                  child: Text(
-                    'Reason: $reason',
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF475569), fontStyle: FontStyle.italic),
-                  ),
-                ),
-                if (selfieUrl != null && selfieUrl.toString().startsWith('http')) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: GestureDetector(
-                          onTap: () {
-                            showDialog(
-                              context: context,
-                              builder: (ctx) => Dialog(
-                                backgroundColor: Colors.transparent,
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: Image.network(
-                                        selfieUrl,
-                                        fit: BoxFit.contain,
-                                        errorBuilder: (context, error, stackTrace) => Container(
-                                          padding: const EdgeInsets.all(24),
-                                          color: Colors.white,
-                                          child: const Text('Failed to load image from Cloudinary CDN'),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 12),
-                                    IconButton(
-                                      icon: const Icon(Icons.close, color: Colors.white, size: 30),
-                                      onPressed: () => Navigator.pop(ctx),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                          child: Stack(
-                            alignment: Alignment.bottomRight,
-                            children: [
-                              Image.network(
-                                selfieUrl,
-                                width: 64,
-                                height: 64,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) => Container(
-                                  width: 64,
-                                  height: 64,
-                                  color: const Color(0xFFF1F5F9),
-                                  child: const Icon(Icons.broken_image, size: 24, color: Colors.grey),
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.all(2),
-                                color: Colors.black54,
-                                child: const Icon(Icons.zoom_in, color: Colors.white, size: 14),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Proof Photo Attached',
-                              style: TextStyle(fontSize: 12, color: Color(0xFF16A34A), fontWeight: FontWeight.bold),
-                            ),
-                            Text(
-                              'Tap thumbnail to view full resolution on Cloudinary CDN',
-                              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ] else if (selfieUrl != null && selfieUrl.toString().startsWith('[PURGED')) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.auto_delete, size: 14, color: Color(0xFF64748B)),
-                        SizedBox(width: 6),
-                        Text(
-                          'Photo Purged (24h Retention Expired)',
-                          style: TextStyle(fontSize: 11, color: Color(0xFF64748B), fontStyle: FontStyle.italic),
-                        ),
-                      ],
-                    ),
-                  ),
-                ] else if (selfieUrl != null) ...[
-                  const SizedBox(height: 8),
-                  const Text('Proof Photo: Attached by device camera', style: TextStyle(fontSize: 11, color: Colors.green, fontWeight: FontWeight.bold)),
-                ],
-                const SizedBox(height: 14),
-
-                // Action Buttons: One-tap Approve / Reject
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.red,
-                          side: const BorderSide(color: Colors.red),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        icon: const Icon(Icons.close, size: 16),
-                        label: const Text('Reject'),
-                        onPressed: _isProcessingAction ? null : () => _handleReviewRequest(reqId, 'REJECT'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 2,
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF16A34A),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        icon: const Icon(Icons.check, size: 18),
-                        label: const Text('One-Tap Approve', style: TextStyle(fontWeight: FontWeight.bold)),
-                        onPressed: _isProcessingAction ? null : () => _handleReviewRequest(reqId, 'APPROVE'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          );
   }
 
   Widget _buildReenrollRequestCard(dynamic req) {
@@ -1043,5 +807,90 @@ class _SupervisorAttendanceScreenState extends State<SupervisorAttendanceScreen>
               ],
             ),
           );
+  }
+}
+
+class _EmergencyEndDutyDialog extends StatefulWidget {
+  final String staffName;
+  final String gateLabel;
+
+  const _EmergencyEndDutyDialog({
+    required this.staffName,
+    required this.gateLabel,
+  });
+
+  @override
+  State<_EmergencyEndDutyDialog> createState() => _EmergencyEndDutyDialogState();
+}
+
+class _EmergencyEndDutyDialogState extends State<_EmergencyEndDutyDialog> {
+  final _reasonCtrl = TextEditingController();
+  String? _errMsg;
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: const Row(
+        children: [
+          Icon(Icons.emergency_rounded, color: Color(0xFFDC2626), size: 26),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text('Emergency End Duty', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Force-close active ON_DUTY session for ${widget.staffName} at ${widget.gateLabel}? This action is audited in Attendance Exceptions.',
+              style: const TextStyle(fontSize: 12.5, color: Colors.black87),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _reasonCtrl,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Reason (Mandatory, min 5 chars)',
+                hintText: 'e.g. Phone battery died / damaged at handover',
+                border: OutlineInputBorder(),
+                contentPadding: EdgeInsets.all(10),
+              ),
+              onChanged: (_) {
+                if (_errMsg != null) setState(() => _errMsg = null);
+              },
+            ),
+            if (_errMsg != null) ...[
+              const SizedBox(height: 6),
+              Text(_errMsg!, style: const TextStyle(fontSize: 11.5, color: Colors.red, fontWeight: FontWeight.w600)),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, null), child: const Text('Cancel')),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+          onPressed: () {
+            final text = _reasonCtrl.text.trim();
+            if (text.length < 5) {
+              setState(() => _errMsg = 'Enter a valid reason (min 5 characters).');
+              return;
+            }
+            Navigator.pop(context, text);
+          },
+          child: const Text('Force End Duty', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        ),
+      ],
+    );
   }
 }

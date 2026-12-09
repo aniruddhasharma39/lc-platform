@@ -46,6 +46,7 @@ export interface AttendanceSessionRecord {
     scheduledEnd: string;
     isSplitShift: boolean;
   };
+  relieverDescription?: string | null;
   checkIn: {
     timestamp: Date | null;
     timeFormatted: string;
@@ -89,7 +90,11 @@ export interface AttendanceExceptionRecord {
   id: string;
   date: string;
   dateFormatted: string;
-  exceptionType: 'LATE_ARRIVAL' | 'UNSTAFFED_GATE' | 'EARLY_DEPARTURE' | 'GEOFENCE_BREACH';
+  exceptionType:
+    | 'EXTENDED_DUTY'
+    | 'UNMANNED_GATE'
+    | 'OFFLINE_SYNC_REJECTED'
+    | 'SUPERVISOR_FORCE_CHECKOUT';
   severity: 'LOW' | 'MODERATE' | 'CRITICAL';
   severityLabel: string;
   user: {
@@ -125,9 +130,12 @@ export interface AttendanceExceptionReportResult {
   metrics: {
     totalExceptions: number;
     lateArrivalsCount: number;
+    extendedDutyCount: number;
     unstaffedGateCount: number;
     earlyDeparturesCount: number;
     geofenceBreachCount: number;
+    offlineRejectedCount: number;
+    supervisorForceCheckoutCount: number;
     totalDelayMinutes: number;
     totalDelayHoursFormatted: string;
     safetyComplianceScore: number;
@@ -207,12 +215,13 @@ export async function getAttendanceReportData(
   const startDateStr = filter.startDate || getISTDateString(new Date());
   const endDateStr = filter.endDate || startDateStr;
 
-  // Build query where clause
+  // Build query where clause (roster-free)
   const where: any = {
     date: {
       gte: startDateStr,
       lte: endDateStr,
     },
+    status: { not: 'REJECTED' },
   };
 
   const hasScopedGateFilter = Boolean((filter.gateIds && filter.gateIds.length > 0) || filter.gateId);
@@ -226,7 +235,7 @@ export async function getAttendanceReportData(
   }
   if (filter.userId) where.userId = filter.userId;
 
-  // Fetch all attendance punches in the window
+  // Fetch all valid attendance punches in chronological order (no GateDutyRoster join)
   const punches = await prisma.shiftAttendance.findMany({
     where,
     include: {
@@ -246,78 +255,69 @@ export async function getAttendanceReportData(
           station: { select: { id: true, name: true, code: true, division: true, zone: true } },
         },
       },
-      roster: {
-        select: {
-          id: true,
-          shiftName: true,
-          shiftCode: true,
-          startTime: true,
-          endTime: true,
-          isSplitShift: true,
-        },
-      },
     },
-    orderBy: { timestamp: 'asc' },
+    orderBy: [{ timestamp: 'asc' }, { id: 'asc' }],
   });
 
-  // Group punches by (gateId, userId, date, shiftName)
-  // Bug 1.2 fix: use rosterId-based pairing first so cross-midnight CHECK_OUTs pair with their CHECK_IN
-  const sessionMap = new Map<string, { checkIn: any; checkOut: any }>();
-
-  // First pass: build a map of CHECK_INs by rosterId so CHECK_OUTs can find their pair
-  const checkInByRosterId = new Map<string, any>();
-  for (const punch of punches) {
-    if (punch.type === 'CHECK_IN' && punch.rosterId) {
-      const rKey = `${punch.gateId}_${punch.userId}_${punch.rosterId}`;
-      if (!checkInByRosterId.has(rKey) || punch.timestamp < checkInByRosterId.get(rKey).timestamp) {
-        checkInByRosterId.set(rKey, punch);
-      }
-    }
-  }
+  // Pair punches chronologically per userId so multiple same-day check-in/out cycles remain distinct rows
+  const openCheckInByUser = new Map<number, any>();
+  const pairedSessions: Array<{ key: string; checkIn: any; checkOut: any }> = [];
 
   for (const punch of punches) {
-    const shiftKey = punch.shiftName || 'General';
-    let key: string;
-
-    if (punch.type === 'CHECK_OUT' && punch.rosterId) {
-      // Try to pair by rosterId first (handles cross-midnight night shifts)
-      const rKey = `${punch.gateId}_${punch.userId}_${punch.rosterId}`;
-      const pairedCheckIn = checkInByRosterId.get(rKey);
-      if (pairedCheckIn) {
-        key = `${pairedCheckIn.gateId}_${pairedCheckIn.userId}_${pairedCheckIn.date}_${pairedCheckIn.shiftName || 'General'}`;
-      } else {
-        key = `${punch.gateId}_${punch.userId}_${punch.date}_${shiftKey}`;
-      }
-    } else {
-      key = `${punch.gateId}_${punch.userId}_${punch.date}_${shiftKey}`;
-    }
-
-    if (!sessionMap.has(key)) {
-      sessionMap.set(key, { checkIn: null, checkOut: null });
-    }
-
-    const session = sessionMap.get(key)!;
+    const uid = punch.userId;
     if (punch.type === 'CHECK_IN') {
-      if (!session.checkIn || punch.timestamp < session.checkIn.timestamp) {
-        session.checkIn = punch;
+      const existingOpen = openCheckInByUser.get(uid);
+      if (existingOpen) {
+        pairedSessions.push({
+          key: `in_${existingOpen.id}`,
+          checkIn: existingOpen,
+          checkOut: null,
+        });
       }
+      openCheckInByUser.set(uid, punch);
     } else if (punch.type === 'CHECK_OUT') {
-      if (!session.checkOut || punch.timestamp > session.checkOut.timestamp) {
-        session.checkOut = punch;
+      const openCheckIn = openCheckInByUser.get(uid);
+      if (openCheckIn) {
+        pairedSessions.push({
+          key: `pair_${openCheckIn.id}_${punch.id}`,
+          checkIn: openCheckIn,
+          checkOut: punch,
+        });
+        openCheckInByUser.delete(uid);
+      } else {
+        pairedSessions.push({
+          key: `out_${punch.id}`,
+          checkIn: null,
+          checkOut: punch,
+        });
       }
     }
   }
+
+  for (const openCheckIn of openCheckInByUser.values()) {
+    pairedSessions.push({
+      key: `in_${openCheckIn.id}`,
+      checkIn: openCheckIn,
+      checkOut: null,
+    });
+  }
+
+  // Sort most recent first for register display
+  pairedSessions.sort((a, b) => {
+    const tA = (a.checkIn || a.checkOut).timestamp.getTime();
+    const tB = (b.checkIn || b.checkOut).timestamp.getTime();
+    return tB - tA;
+  });
 
   const records: AttendanceSessionRecord[] = [];
   let totalDutyMinutes = 0;
-  let lateCount = 0;
   let completedCount = 0;
   let onDutyCount = 0;
 
   const reportingGateIds = new Set<number>();
   const reportingUserIds = new Set<number>();
 
-  for (const [key, session] of sessionMap.entries()) {
+  for (const session of pairedSessions) {
     const primary = session.checkIn || session.checkOut;
     if (!primary) continue;
 
@@ -338,28 +338,19 @@ export async function getAttendanceReportData(
       const diffMs = checkOut.timestamp.getTime() - checkIn.timestamp.getTime();
       durationMins = Math.max(0, Math.round(diffMs / (1000 * 60)));
       totalDutyMinutes += durationMins;
-      dutyStatus = checkIn.minutesLate > 0 ? 'LATE' : 'COMPLETED';
+      dutyStatus = 'COMPLETED';
       completedCount++;
     } else if (checkIn && !checkOut) {
-      dutyStatus = checkIn.minutesLate > 0 ? 'LATE' : 'ON_DUTY';
+      dutyStatus = 'ON_DUTY';
       onDutyCount++;
     } else if (!checkIn && checkOut) {
       dutyStatus = 'CHECK_OUT_ONLY';
-    }
-
-    if (checkIn && checkIn.minutesLate > 0) {
-      lateCount++;
     }
 
     const isRestkeeper =
       primary.user?.role?.name === 'Restkeeper' ||
       (primary.user?.designation || '').toLowerCase().includes('restkeeper');
 
-    const scheduledStart = primary.roster?.startTime || '07:00';
-    const scheduledEnd = primary.roster?.endTime || '19:00';
-    const shiftCode = primary.roster?.shiftCode || `${scheduledStart.slice(0, 2)}-${scheduledEnd.slice(0, 2)}`;
-
-    // Time formatters in IST
     const checkInTimeStr = checkIn
       ? checkIn.timestamp.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
       : '-';
@@ -368,39 +359,43 @@ export async function getAttendanceReportData(
       ? checkOut.timestamp.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
       : (dutyStatus === 'ON_DUTY' ? 'Still On Duty' : '-');
 
+    const openElapsedMins = (checkIn && !checkOut)
+      ? Math.max(0, Math.round((Date.now() - checkIn.timestamp.getTime()) / 60000))
+      : null;
+
     records.push({
-      id: key,
+      id: session.key,
       date: primary.date,
       dateFormatted: formatISTDateDisplay(primary.date),
       user: {
         id: primary.user?.id || primary.userId || 0,
         fullName: primary.user?.fullName || 'Staff Member',
         employeeId: primary.user?.employeeId || 'N/A',
-        designation: primary.user?.designation || (isRestkeeper ? 'Restkeeper' : 'Gateman'),
+        designation: primary.user?.designation || 'Gateman',
         mobile: primary.user?.mobile || '-',
         isRestkeeper,
       },
       gate: {
         id: primary.gate?.id || primary.gateId || 0,
         lcNumber: primary.gate?.lcNumber || (primary.gateId ? `Gate #${primary.gateId}` : 'Station General'),
-        locationName: primary.gate?.locationName || primary.gate?.name || primary.station?.name || 'General Staff Attendance',
+        locationName: primary.gate?.locationName || primary.gate?.name || primary.station?.name || 'LC Gate',
         stationName: primary.gate?.station?.name || primary.station?.name || 'N/A',
         division: primary.gate?.station?.division || primary.station?.division || 'Central Railway',
         zone: primary.gate?.station?.zone || primary.station?.zone || 'Central Railway',
       },
       shift: {
-        name: primary.shiftName,
-        code: shiftCode,
-        scheduledStart,
-        scheduledEnd,
-        isSplitShift: primary.roster?.isSplitShift || false,
+        name: 'Gate Duty',
+        code: 'GATE',
+        scheduledStart: '-',
+        scheduledEnd: '-',
+        isSplitShift: false,
       },
+      relieverDescription: checkOut?.relieverDescription ?? null,
       checkIn: checkIn ? {
         timestamp: checkIn.timestamp,
         timeFormatted: checkInTimeStr,
         status: checkIn.status,
-        minutesLate: checkIn.minutesLate || 0,
-        // Bug 1.1 fix: map actual Prisma schema fields to report fields
+        minutesLate: 0,
         faceConfidence: (checkIn as any).similarityScore ?? null,
         geofenceDistanceMeters: (checkIn as any).distanceMeters ?? null,
         isGeofenceVerified: Boolean((checkIn as any).geofencePassed),
@@ -410,18 +405,18 @@ export async function getAttendanceReportData(
         timestamp: checkOut.timestamp,
         timeFormatted: checkOutTimeStr,
         status: checkOut.status,
-        // Bug 1.1 fix: map actual Prisma schema fields to report fields
         faceConfidence: (checkOut as any).similarityScore ?? null,
         geofenceDistanceMeters: (checkOut as any).distanceMeters ?? null,
         selfieUrl: checkOut.selfieUrl,
       } : null,
-      totalDurationMinutes: durationMins,
-      totalDurationFormatted: durationMins !== null ? formatMinutesHuman(durationMins) : 'In Progress',
+      totalDurationMinutes: durationMins ?? openElapsedMins,
+      totalDurationFormatted: durationMins !== null
+        ? formatMinutesHuman(durationMins)
+        : (openElapsedMins !== null ? `On Duty (${formatMinutesHuman(openElapsedMins)})` : 'In Progress'),
       dutyStatus,
     });
   }
 
-  // Filter by search query if provided
   let filteredRecords = records;
   if (filter.search && filter.search.trim().length > 0) {
     const q = filter.search.trim().toLowerCase();
@@ -433,15 +428,13 @@ export async function getAttendanceReportData(
     );
   }
 
-  // Filter by status if provided (only apply valid attendance duty statuses so gate-event filters like CLOSED never empty the register)
   const requestedStatus = (filter.statusFilter || filter.status || 'ALL').trim().toUpperCase();
-  const VALID_DUTY_STATUSES = new Set(['COMPLETED', 'ON_DUTY', 'LATE', 'MISSED', 'CHECK_OUT_ONLY']);
+  const VALID_DUTY_STATUSES = new Set(['COMPLETED', 'ON_DUTY', 'CHECK_OUT_ONLY']);
   if (requestedStatus !== 'ALL' && VALID_DUTY_STATUSES.has(requestedStatus)) {
     filteredRecords = filteredRecords.filter(r => r.dutyStatus === requestedStatus);
   }
 
   const totalSessions = records.length;
-  const onTimePercentage = totalSessions > 0 ? Math.round(((totalSessions - lateCount) / totalSessions) * 1000) / 10 : 100;
 
   return {
     startDateStr,
@@ -450,8 +443,8 @@ export async function getAttendanceReportData(
       totalSessions,
       completedSessions: completedCount,
       currentlyOnDuty: onDutyCount,
-      lateSessions: lateCount,
-      onTimePercentage,
+      lateSessions: 0,
+      onTimePercentage: 100,
       totalDutyHoursFormatted: formatMinutesHuman(totalDutyMinutes),
       reportingGatesCount: reportingGateIds.size,
       reportingStaffCount: reportingUserIds.size,
@@ -461,7 +454,11 @@ export async function getAttendanceReportData(
 }
 
 /**
- * Fetches the Attendance Exception Report: isolates delays, unstaffed gates, early exits, geofence breaches
+ * Fetches Roster-Free & Manual-Fallback-Free Attendance Exception Audit Report:
+ * 1. EXTENDED_DUTY (> 12 hours / 720 mins)
+ * 2. UNMANNED_GATE (active gate currently having 0 gatemen ON_DUTY)
+ * 3. OFFLINE_SYNC_REJECTED (failed offline biometric/geofence/mockGPS/reliever verifications)
+ * 4. SUPERVISOR_FORCE_CHECKOUT (emergency duty close by supervisor)
  */
 export async function getAttendanceExceptionReportData(
   filter: AttendanceReportFilter,
@@ -470,172 +467,254 @@ export async function getAttendanceExceptionReportData(
   const masterData = await getAttendanceReportData(filter, requestingUser);
   const exceptions: AttendanceExceptionRecord[] = [];
 
-  let lateArrivalsCount = 0;
+  let extendedDutyCount = 0;
   let unstaffedGateCount = 0;
-  let earlyDeparturesCount = 0;
   let geofenceBreachCount = 0;
-  let totalDelayMinutes = 0;
+  let offlineRejectedCount = 0;
+  let supervisorForceCheckoutCount = 0;
+  let totalExcessMinutes = 0;
 
-  // 1. Identify Late Arrivals & Geofence Breaches from attendance sessions
+  // 1. Identify EXTENDED_DUTY (> 12 hours = 720 minutes)
   for (const session of masterData.records) {
-    if (session.checkIn && session.checkIn.minutesLate > 0) {
-      const delay = session.checkIn.minutesLate;
-      totalDelayMinutes += delay;
-      lateArrivalsCount++;
+    const mins = session.totalDurationMinutes ?? 0;
+    if (session.checkIn && mins > 720) {
+      const excess = mins - 720;
+      totalExcessMinutes += excess;
+      extendedDutyCount++;
 
-      const severity: AttendanceExceptionRecord['severity'] =
-        delay > 30 ? 'CRITICAL' : delay > 15 ? 'MODERATE' : 'LOW';
+      const severity: AttendanceExceptionRecord['severity'] = mins > 960 ? 'CRITICAL' : 'MODERATE';
+      const statusSuffix = session.dutyStatus === 'ON_DUTY' ? ' (Still ON_DUTY)' : '';
 
       exceptions.push({
-        id: `late_${session.id}`,
+        id: `ext_${session.id}`,
         date: session.date,
         dateFormatted: session.dateFormatted,
-        exceptionType: 'LATE_ARRIVAL',
+        exceptionType: 'EXTENDED_DUTY',
         severity,
-        severityLabel: severity === 'CRITICAL' ? 'Critical Delay (>30m)' : severity === 'MODERATE' ? 'Moderate Delay' : 'Minor Delay',
+        severityLabel: 'Extended Duty (>12h)',
         user: session.user,
         gate: session.gate,
         shift: session.shift,
-        delayMinutes: delay,
-        delayFormatted: `${delay} mins late`,
+        delayMinutes: excess,
+        delayFormatted: `${formatMinutesHuman(mins)} total (+${formatMinutesHuman(excess)})`,
         actualPunchTime: session.checkIn.timeFormatted,
-        description: `${session.user.fullName} (${session.user.designation}) reported ${delay} minutes late past scheduled start ${session.shift.scheduledStart}.`,
-        correctiveAction: delay > 30 ? 'PWI explanation required under Indian Railways safety protocols.' : 'Recorded in attendance register.',
-      });
-    }
-
-    // Geofence Exception: punched outside 150m perimeter or manual fallback
-    if (session.checkIn && (!session.checkIn.isGeofenceVerified || (session.checkIn.geofenceDistanceMeters && session.checkIn.geofenceDistanceMeters > 150))) {
-      geofenceBreachCount++;
-      const dist = session.checkIn.geofenceDistanceMeters ? `${session.checkIn.geofenceDistanceMeters}m` : 'Unknown';
-      exceptions.push({
-        id: `geofence_${session.id}`,
-        date: session.date,
-        dateFormatted: session.dateFormatted,
-        exceptionType: 'GEOFENCE_BREACH',
-        severity: 'MODERATE',
-        severityLabel: 'Geofence Perimeter Breach',
-        user: session.user,
-        gate: session.gate,
-        shift: session.shift,
-        delayMinutes: 0,
-        delayFormatted: `Punch distance: ${dist}`,
-        actualPunchTime: session.checkIn.timeFormatted,
-        description: `Biometric attendance verified outside 150m perimeter (${dist} from gate cabin). Manual fallback or boundary deviation.`,
-        correctiveAction: 'Supervisor GPS audit recommended.',
+        description: `${session.user.fullName} worked ${formatMinutesHuman(mins)}${statusSuffix} at ${session.gate.lcNumber}, exceeding the 12-hour single-duty threshold.`,
+        correctiveAction: session.dutyStatus === 'ON_DUTY'
+          ? 'Verify reliever handover or use Supervisor Emergency End Duty if phone failed.'
+          : 'Review shift handover & overtime compliance.',
       });
     }
   }
 
-  // 2. Identify Unstaffed Gates (Scheduled Roster without any Check-In)
-  const rosterWhere: any = {
-    date: {
-      gte: masterData.startDateStr,
-      lte: masterData.endDateStr,
-    },
-    isPermanent: false,
-    shiftCode: { not: '-' },
-  };
-
-  const hasScopedRosterGateFilter = Boolean((filter.gateIds && filter.gateIds.length > 0) || filter.gateId);
-  buildHierarchyWhereClause(requestingUser, rosterWhere, hasScopedRosterGateFilter);
-  // GateDutyRoster uses gatemanUserId/activeGatemanUserId instead of userId
-  if (rosterWhere.userId !== undefined) {
-    const selfUserId = rosterWhere.userId;
-    delete rosterWhere.userId;
-    rosterWhere.OR = [
-      { activeGatemanUserId: selfUserId },
-      { activeGatemanUserId: null, gatemanUserId: selfUserId },
-    ];
-  }
-  if (filter.stationId) rosterWhere.stationId = filter.stationId;
+  // 2. Identify Currently Unmanned Gates (active gates with 0 gatemen ON_DUTY)
+  const gateWhere: any = {};
+  const hasScopedGateFilter = Boolean((filter.gateIds && filter.gateIds.length > 0) || filter.gateId);
   if (filter.gateIds && filter.gateIds.length > 0) {
-    rosterWhere.gateId = { in: filter.gateIds };
+    gateWhere.id = { in: filter.gateIds };
   } else if (filter.gateId) {
-    rosterWhere.gateId = filter.gateId;
+    gateWhere.id = filter.gateId;
+  } else if (filter.stationId) {
+    gateWhere.stationId = filter.stationId;
+  } else if (!hasScopedGateFilter && requestingUser) {
+    const tempWhere: any = {};
+    buildHierarchyWhereClause(requestingUser, tempWhere, false);
+    if (tempWhere.stationId) gateWhere.stationId = tempWhere.stationId;
+    if (tempWhere.station) gateWhere.station = tempWhere.station;
+    if (tempWhere.userId) {
+      gateWhere.userGates = { some: { userId: tempWhere.userId } };
+    }
   }
 
-  const scheduledRosters = await prisma.gateDutyRoster.findMany({
-    where: rosterWhere,
+  const scopedGates = await prisma.lCGate.findMany({
+    where: gateWhere,
     include: {
-      gateman: {
-        select: {
-          id: true,
-          fullName: true,
-          employeeId: true,
-          designation: true,
-          mobile: true,
-        },
-      },
-      gate: {
-        include: {
-          station: { select: { id: true, name: true, code: true, division: true } },
-        },
-      },
+      station: { select: { id: true, name: true, division: true } },
     },
+    orderBy: { lcNumber: 'asc' },
   });
 
-  for (const roster of scheduledRosters) {
-    // Bug 1.8 fix: skip rest/off days (W/R, N/R, -) in unstaffed check
-    const sc = (roster.shiftCode || '').trim().toUpperCase();
-    if (sc === 'W/R' || sc === 'N/R' || sc === '-') continue;
+  const todayStr = getISTDateString(new Date());
+  const todayFormatted = formatISTDateDisplay(todayStr);
 
-    // Bug 1.8 fix: match by activeGatemanUserId (swap substitute) first, then original gatemanUserId
-    const expectedWorkerId = (roster as any).activeGatemanUserId || roster.gatemanUserId;
-    const matchedSession = masterData.records.find(
-      r => r.gate.id === roster.gateId && r.user?.id === expectedWorkerId && r.date === roster.date
+  if (scopedGates.length > 0) {
+    const scopedGateIds = scopedGates.map((g) => g.id);
+    const recentGatePunches = await prisma.shiftAttendance.findMany({
+      where: {
+        gateId: { in: scopedGateIds },
+        status: { not: 'REJECTED' },
+      },
+      distinct: ['userId'],
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      select: { userId: true, gateId: true, type: true },
+    });
+
+    const onDutyGateIds = new Set(
+      recentGatePunches
+        .filter((p) => p.type === 'CHECK_IN' && p.gateId)
+        .map((p) => p.gateId!)
     );
 
-    if (!matchedSession || !matchedSession.checkIn) {
-      unstaffedGateCount++;
+    for (const gate of scopedGates) {
+      if (!onDutyGateIds.has(gate.id)) {
+        unstaffedGateCount++;
+        exceptions.push({
+          id: `unmanned_${gate.id}`,
+          date: todayStr,
+          dateFormatted: todayFormatted,
+          exceptionType: 'UNMANNED_GATE',
+          severity: 'CRITICAL',
+          severityLabel: 'CRITICAL: Gate Unmanned',
+          user: null,
+          gate: {
+            id: gate.id,
+            lcNumber: gate.lcNumber,
+            locationName: gate.locationName || gate.name || 'LC Gate',
+            stationName: gate.station?.name || 'N/A',
+            division: gate.station?.division || 'Central Railway',
+          },
+          shift: {
+            name: 'Live Gate Status',
+            code: 'LIVE',
+            scheduledStart: '-',
+            scheduledEnd: '-',
+          },
+          delayMinutes: 0,
+          delayFormatted: '0 On Duty',
+          actualPunchTime: null,
+          description: `No gateman is currently checked in (ON_DUTY) at ${gate.lcNumber} (${gate.locationName || 'LC Gate'}).`,
+          correctiveAction: 'Verify gate staffing immediately and confirm gateman Check-In.',
+        });
+      }
+    }
+  }
+
+  // 3. Query AttendanceExceptionLog for OFFLINE_SYNC_REJECTED and SUPERVISOR_FORCE_CHECKOUT
+  const startUtc = new Date(`${masterData.startDateStr}T00:00:00+05:30`);
+  const endUtc = new Date(`${masterData.endDateStr}T23:59:59+05:30`);
+  const logWhere: any = {
+    createdAt: { gte: startUtc, lte: endUtc },
+  };
+  if (filter.gateIds && filter.gateIds.length > 0) {
+    logWhere.gateId = { in: filter.gateIds };
+  } else if (filter.gateId) {
+    logWhere.gateId = filter.gateId;
+  } else if (filter.stationId) {
+    logWhere.stationId = filter.stationId;
+  } else {
+    buildHierarchyWhereClause(requestingUser, logWhere, false);
+  }
+  if (filter.userId) logWhere.userId = filter.userId;
+
+  const auditLogs = await prisma.attendanceExceptionLog.findMany({
+    where: logWhere,
+    include: {
+      user: { select: { id: true, fullName: true, employeeId: true, designation: true, mobile: true } },
+      gate: { include: { station: { select: { name: true, division: true } } } },
+      station: { select: { name: true, division: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  for (const log of auditLogs) {
+    const logDateStr = getISTDateString(log.createdAt);
+    const punchTimeFormatted = (log.clientRecordedAt || log.createdAt).toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+
+    if (log.exceptionType === 'OFFLINE_SYNC_REJECTED') {
+      offlineRejectedCount++;
+      if (log.reasonCode === 'GEOFENCE_BREACH' || log.reasonCode === 'MOCK_GPS_DETECTED') {
+        geofenceBreachCount++;
+      }
+      const isCriticalReason = log.reasonCode === 'PROXY_FACE_DETECTED' || log.reasonCode === 'MOCK_GPS_DETECTED';
       exceptions.push({
-        id: `unstaffed_${roster.id}_${roster.date}`,
-        date: roster.date,
-        dateFormatted: formatISTDateDisplay(roster.date),
-        exceptionType: 'UNSTAFFED_GATE',
-        severity: 'CRITICAL',
-        severityLabel: 'CRITICAL: Gate Unstaffed',
-        user: roster.gateman ? {
-          id: roster.gateman.id,
-          fullName: roster.gateman.fullName,
-          employeeId: roster.gateman.employeeId,
-          designation: roster.gateman.designation || 'Gateman',
-          mobile: roster.gateman.mobile,
-        } : null,
+        id: `off_rej_${log.id}`,
+        date: logDateStr,
+        dateFormatted: formatISTDateDisplay(logDateStr),
+        exceptionType: 'OFFLINE_SYNC_REJECTED',
+        severity: isCriticalReason ? 'CRITICAL' : 'MODERATE',
+        severityLabel: `Offline Rejected (${log.reasonCode})`,
+        user: log.user
+          ? {
+              id: log.user.id,
+              fullName: log.user.fullName,
+              employeeId: log.user.employeeId,
+              designation: log.user.designation || 'Gateman',
+              mobile: log.user.mobile || '-',
+            }
+          : null,
         gate: {
-          id: roster.gate?.id || roster.gateId || 0,
-          lcNumber: roster.gate?.lcNumber || (roster.gateId ? `Gate #${roster.gateId}` : 'N/A'),
-          locationName: roster.gate?.locationName || roster.gate?.name || 'LC Gate',
-          stationName: roster.gate?.station?.name || 'N/A',
-          division: roster.gate?.station?.division || 'Central Railway',
+          id: log.gate?.id || log.gateId || 0,
+          lcNumber: log.gate?.lcNumber || (log.gateId ? `Gate #${log.gateId}` : 'N/A'),
+          locationName: log.gate?.locationName || 'LC Gate',
+          stationName: log.gate?.station?.name || log.station?.name || 'N/A',
+          division: log.gate?.station?.division || log.station?.division || 'Central Railway',
         },
         shift: {
-          name: roster.shiftName,
-          code: roster.shiftCode || '07-19',
-          scheduledStart: roster.startTime,
-          scheduledEnd: roster.endTime,
+          name: log.punchType ? `Offline ${log.punchType}` : 'Offline Punch',
+          code: 'OFFLINE',
+          scheduledStart: '-',
+          scheduledEnd: '-',
         },
         delayMinutes: 0,
-        delayFormatted: 'No punch recorded',
-        actualPunchTime: null,
-        description: `Scheduled staff (${roster.gateman?.fullName || 'Unassigned'}) did not report for shift ${roster.shiftName} (${roster.startTime} - ${roster.endTime}). Gate was unstaffed!`,
-        correctiveAction: 'CRITICAL SAFETY HAZARD: Immediate station master & PWI investigation required.',
+        delayFormatted: log.distanceMeters != null ? `${Math.round(log.distanceMeters)}m` : log.reasonCode,
+        actualPunchTime: punchTimeFormatted,
+        description: log.description,
+        correctiveAction: 'Follow up with gateman to mark valid biometric attendance at the gate.',
+      });
+    } else if (log.exceptionType === 'SUPERVISOR_FORCE_CHECKOUT') {
+      supervisorForceCheckoutCount++;
+      exceptions.push({
+        id: `force_${log.id}`,
+        date: logDateStr,
+        dateFormatted: formatISTDateDisplay(logDateStr),
+        exceptionType: 'SUPERVISOR_FORCE_CHECKOUT',
+        severity: 'MODERATE',
+        severityLabel: 'Supervisor Emergency End Duty',
+        user: log.user
+          ? {
+              id: log.user.id,
+              fullName: log.user.fullName,
+              employeeId: log.user.employeeId,
+              designation: log.user.designation || 'Gateman',
+              mobile: log.user.mobile || '-',
+            }
+          : null,
+        gate: {
+          id: log.gate?.id || log.gateId || 0,
+          lcNumber: log.gate?.lcNumber || (log.gateId ? `Gate #${log.gateId}` : 'N/A'),
+          locationName: log.gate?.locationName || 'LC Gate',
+          stationName: log.gate?.station?.name || log.station?.name || 'N/A',
+          division: log.gate?.station?.division || log.station?.division || 'Central Railway',
+        },
+        shift: {
+          name: 'Emergency Release',
+          code: 'FORCE_OUT',
+          scheduledStart: '-',
+          scheduledEnd: '-',
+        },
+        delayMinutes: 0,
+        delayFormatted: 'Supervisor Closed',
+        actualPunchTime: punchTimeFormatted,
+        description: log.description,
+        correctiveAction: 'Verify device/handover status with concerned gateman.',
       });
     }
   }
 
-  // Apply optional severity / exceptionType filters
   let filteredExceptions = exceptions;
   if (filter.severity && filter.severity.trim().toUpperCase() !== 'ALL') {
     const sevTarget = filter.severity.trim().toUpperCase();
-    filteredExceptions = filteredExceptions.filter(e => e.severity === sevTarget);
+    filteredExceptions = filteredExceptions.filter((e) => e.severity === sevTarget);
   }
   if (filter.type && filter.type.trim().toUpperCase() !== 'ALL') {
     const typeTarget = filter.type.trim().toUpperCase();
-    filteredExceptions = filteredExceptions.filter(e => e.exceptionType === typeTarget);
+    filteredExceptions = filteredExceptions.filter((e) => e.exceptionType === typeTarget);
   }
 
-  // Sort exceptions: CRITICAL first, then MODERATE, then LOW; then by date descending
   filteredExceptions.sort((a, b) => {
     const sevWeight = { CRITICAL: 3, MODERATE: 2, LOW: 1 };
     if (sevWeight[b.severity] !== sevWeight[a.severity]) {
@@ -645,22 +724,26 @@ export async function getAttendanceExceptionReportData(
   });
 
   const totalExceptions = filteredExceptions.length;
-  const totalScheduled = scheduledRosters.length || masterData.metrics.totalSessions;
-  const complianceScore = totalScheduled > 0
-    ? Math.max(0, Math.round(((totalScheduled - unstaffedGateCount - (lateArrivalsCount * 0.5)) / totalScheduled) * 1000) / 10)
-    : 100;
+  const totalBase = Math.max(scopedGates.length, masterData.metrics.totalSessions, 1);
+  const complianceScore = Math.max(
+    0,
+    Math.round(((totalBase - unstaffedGateCount - extendedDutyCount * 0.5 - offlineRejectedCount * 0.5) / totalBase) * 1000) / 10
+  );
 
   return {
     startDateStr: masterData.startDateStr,
     endDateStr: masterData.endDateStr,
     metrics: {
       totalExceptions,
-      lateArrivalsCount,
+      lateArrivalsCount: extendedDutyCount,
+      extendedDutyCount,
       unstaffedGateCount,
-      earlyDeparturesCount,
+      earlyDeparturesCount: supervisorForceCheckoutCount,
       geofenceBreachCount,
-      totalDelayMinutes,
-      totalDelayHoursFormatted: formatMinutesHuman(totalDelayMinutes),
+      offlineRejectedCount,
+      supervisorForceCheckoutCount,
+      totalDelayMinutes: totalExcessMinutes,
+      totalDelayHoursFormatted: formatMinutesHuman(totalExcessMinutes),
       safetyComplianceScore: complianceScore,
     },
     exceptions: filteredExceptions,

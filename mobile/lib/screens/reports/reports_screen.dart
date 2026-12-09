@@ -3978,7 +3978,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                 children: [
                   Row(
                     children: [
-                      _buildAttendanceKpiBadge('Total Shifts', '${metrics['totalSessions'] ?? 0}', const Color(0xFF003580)),
+                      _buildAttendanceKpiBadge('Total Sessions', '${metrics['totalSessions'] ?? 0}', const Color(0xFF003580)),
                       const SizedBox(width: 6),
                       _buildAttendanceKpiBadge('Completed', '${metrics['completedSessions'] ?? 0}', const Color(0xFF046A38)),
                       const SizedBox(width: 6),
@@ -3988,9 +3988,11 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                   const SizedBox(height: 6),
                   Row(
                     children: [
-                      _buildAttendanceKpiBadge('Late / Delayed', '${metrics['lateSessions'] ?? 0}', const Color(0xFFDC2626)),
+                      _buildAttendanceKpiBadge('Total Hours', '${metrics['totalDutyHoursFormatted'] ?? '0m'}', const Color(0xFF7C3AED)),
                       const SizedBox(width: 6),
-                      _buildAttendanceKpiBadge('On-Time Compliance', '${metrics['onTimePercentage'] ?? 100}%', const Color(0xFF7C3AED)),
+                      _buildAttendanceKpiBadge('Reporting Staff', '${metrics['reportingStaffCount'] ?? 0}', const Color(0xFF0F172A)),
+                      const SizedBox(width: 6),
+                      _buildAttendanceKpiBadge('Gates', '${metrics['reportingGatesCount'] ?? 0}', const Color(0xFF0369A1)),
                     ],
                   ),
                 ],
@@ -4099,12 +4101,11 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               ),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
-                  value: _attendanceStatusFilter,
+                  value: _attendanceStatusFilter == 'LATE' ? 'ALL' : _attendanceStatusFilter,
                   items: const [
                     DropdownMenuItem(value: 'ALL', child: Text('All Status', style: TextStyle(fontSize: 12.5))),
                     DropdownMenuItem(value: 'COMPLETED', child: Text('Completed', style: TextStyle(fontSize: 12.5))),
                     DropdownMenuItem(value: 'ON_DUTY', child: Text('On Duty', style: TextStyle(fontSize: 12.5))),
-                    DropdownMenuItem(value: 'LATE', child: Text('Late', style: TextStyle(fontSize: 12.5))),
                   ],
                   onChanged: (val) {
                     if (val != null) setState(() => _attendanceStatusFilter = val);
@@ -4173,10 +4174,10 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
   Widget _buildAttendanceSessionCard(Map<String, dynamic> r) {
     final user = (r['user'] as Map?) ?? {};
     final gate = (r['gate'] as Map?) ?? {};
-    final shift = (r['shift'] as Map?) ?? {};
     final checkIn = (r['checkIn'] as Map?);
     final checkOut = (r['checkOut'] as Map?);
     final status = (r['dutyStatus'] ?? 'COMPLETED').toString();
+    final relieverDesc = (r['relieverDescription'] ?? '').toString().trim();
 
     Color statusColor;
     String statusLabel;
@@ -4186,16 +4187,10 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     } else if (status == 'ON_DUTY') {
       statusColor = const Color(0xFF0284C7);
       statusLabel = 'ON DUTY';
-    } else if (status == 'LATE') {
-      statusColor = const Color(0xFFD97706);
-      statusLabel = 'LATE ENTRY';
     } else {
-      statusColor = const Color(0xFFDC2626);
+      statusColor = const Color(0xFFD97706);
       statusLabel = status;
     }
-
-    final isLate = checkIn != null && (checkIn['minutesLate'] ?? 0) > 0;
-    final minutesLate = checkIn != null ? (checkIn['minutesLate'] ?? 0) : 0;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -4228,9 +4223,9 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     borderRadius: BorderRadius.circular(4),
                     border: Border.all(color: Colors.grey.shade300),
                   ),
-                  child: Text(
-                    shift['code'] ?? shift['name'] ?? 'Shift',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF334155)),
+                  child: const Text(
+                    'GATE DUTY',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF334155)),
                   ),
                 ),
                 const Spacer(),
@@ -4288,17 +4283,6 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                             const Icon(Icons.login_rounded, size: 14, color: Color(0xFF046A38)),
                             const SizedBox(width: 4),
                             Text('IN: ${checkIn?['timeFormatted'] ?? '-'}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 11.5)),
-                            if (isLate) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFDC2626).withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(3),
-                                ),
-                                child: Text('+$minutesLate min late', style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: Color(0xFFDC2626))),
-                              ),
-                            ],
                           ],
                         ),
                         if (checkIn?['geofenceDistanceMeters'] != null)
@@ -4336,6 +4320,23 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                 ],
               ),
             ),
+            if (relieverDesc.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  const Icon(Icons.handshake_outlined, size: 14, color: Color(0xFF046A38)),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      relieverDesc,
+                      style: const TextStyle(fontSize: 11, color: Color(0xFF15803D), fontWeight: FontWeight.w600),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -4354,7 +4355,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFFDC2626)),
               SizedBox(height: 14),
               Text(
-                'Auditing Shift Delays & Unstaffed Gate Deviations...',
+                'Auditing Extended Duties, Unmanned Gates & Offline Rejections...',
                 style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
               ),
             ],
@@ -4407,7 +4408,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5, color: Color(0xFF0F172A)),
                         ),
                         Text(
-                          'Tracking shift delays, unstaffed gate hazards & perimeter violations',
+                          'Tracking >12h extended duties, unmanned gates & offline sync rejections',
                           style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                         ),
                       ],
@@ -4423,15 +4424,15 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     children: [
                       _buildAttendanceKpiBadge('Total Deviations', '${metrics['totalExceptions'] ?? 0}', const Color(0xFFDC2626)),
                       const SizedBox(width: 6),
-                      _buildAttendanceKpiBadge('Delayed Shifts', '${metrics['lateArrivalsCount'] ?? 0}', const Color(0xFFD97706)),
+                      _buildAttendanceKpiBadge('Extended (>12h)', '${metrics['extendedDutyCount'] ?? metrics['lateArrivalsCount'] ?? 0}', const Color(0xFFD97706)),
                       const SizedBox(width: 6),
-                      _buildAttendanceKpiBadge('Unstaffed Gates', '${metrics['unstaffedGateCount'] ?? 0}', const Color(0xFFB91C1C)),
+                      _buildAttendanceKpiBadge('Unmanned Gates', '${metrics['unstaffedGateCount'] ?? 0}', const Color(0xFFB91C1C)),
                     ],
                   ),
                   const SizedBox(height: 6),
                   Row(
                     children: [
-                      _buildAttendanceKpiBadge('Total Delay', metrics['totalDelayHoursFormatted'] ?? '0m', const Color(0xFF003580)),
+                      _buildAttendanceKpiBadge('Offline Rejected', '${metrics['offlineRejectedCount'] ?? 0}', const Color(0xFF003580)),
                       const SizedBox(width: 6),
                       _buildAttendanceKpiBadge('Safety Score', '${metrics['safetyComplianceScore'] ?? 100}%', const Color(0xFF046A38)),
                     ],
@@ -4588,7 +4589,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                   ),
                 ),
                 Text(
-                  'Shift: ${shift['code'] ?? shift['name'] ?? '-'}',
+                  'Source: ${shift['code'] ?? shift['name'] ?? '-'}',
                   style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
                 ),
               ],
@@ -4597,7 +4598,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
 
             // Row 3: Staff & Gate
             Text(
-              user != null ? '${user['fullName']} (${user['designation'] ?? 'Gateman'})' : 'Staff: Unassigned / Absent',
+              user != null ? '${user['fullName']} (${user['designation'] ?? 'Gateman'})' : 'Staff: No Gateman ON_DUTY',
               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: Color(0xFF0F172A)),
             ),
             const SizedBox(height: 4),

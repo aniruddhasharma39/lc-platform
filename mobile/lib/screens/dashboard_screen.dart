@@ -23,6 +23,7 @@ import '../services/api_client.dart';
 import '../services/home_cache_service.dart';
 import '../services/lc_gates_cache_service.dart';
 import '../services/push_notification_service.dart';
+import '../services/offline_attendance_service.dart';
 import '../services/reports_cache_service.dart';
 import '../utils/app_feedback.dart';
 import '../utils/user_utils.dart';
@@ -373,6 +374,10 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     _fetchAuxiliaryData();
     _fetchNotifications();
     _fetchFaceEnrollmentStatus();
+    final numericUid = int.tryParse(_userId) ?? 0;
+    if (numericUid > 0) {
+      OfflineAttendanceService.instance.startAutoSync(userId: numericUid);
+    }
     _notifsTimer = Timer.periodic(const Duration(seconds: 30), (_) => _fetchNotifications());
     _pushAlertSub = PushNotificationService.onForegroundAlert.listen((_) {
       if (mounted) {
@@ -385,6 +390,10 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       _fetchNotifications();
+      final numericUid = int.tryParse(_userId) ?? 0;
+      if (numericUid > 0) {
+        OfflineAttendanceService.instance.syncPendingPunches(userId: numericUid);
+      }
     }
   }
 
@@ -424,6 +433,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    OfflineAttendanceService.instance.stopAutoSync();
     _pushAlertSub?.cancel();
     _notifsTimer?.cancel();
     _userSearchCtrl.dispose();

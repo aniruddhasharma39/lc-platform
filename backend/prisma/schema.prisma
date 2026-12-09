@@ -76,11 +76,13 @@ model User {
   fcmToken             String?
   faceEnrollConfidence Float?
   faceLockoutUntil     DateTime?
-  shiftAttendances     ShiftAttendance[]      @relation("UserAttendances")
-  rosteredAttendances  ShiftAttendance[]      @relation("RosteredGatemanAttendances")
-  approvedAttendances  ShiftAttendance[]      @relation("AttendanceApprover")
-  faceReenrollments    FaceReenrollmentRequest[] @relation("UserReenrollments")
-  reviewedReenrollments FaceReenrollmentRequest[] @relation("ReenrollmentReviewer")
+  shiftAttendances          ShiftAttendance[]        @relation("UserAttendances")
+  rosteredAttendances       ShiftAttendance[]        @relation("RosteredGatemanAttendances")
+  approvedAttendances       ShiftAttendance[]        @relation("AttendanceApprover")
+  faceReenrollments         FaceReenrollmentRequest[] @relation("UserReenrollments")
+  reviewedReenrollments     FaceReenrollmentRequest[] @relation("ReenrollmentReviewer")
+  attendanceExceptions      AttendanceExceptionLog[] @relation("ExceptionUser")
+  actedAttendanceExceptions AttendanceExceptionLog[] @relation("ExceptionActor")
 }
 
 model RefreshToken {
@@ -195,8 +197,9 @@ model LCGate {
   userGates        UserGate[]
   shiftConfigs     GateShiftConfig[]
   dutyRosters      GateDutyRoster[]
-  shiftAttendances ShiftAttendance[]
-  swapRequests     ShiftSwapRequest[]
+  shiftAttendances     ShiftAttendance[]
+  swapRequests         ShiftSwapRequest[]
+  attendanceExceptions AttendanceExceptionLog[]
 }
 
 model MasterUnit {
@@ -456,6 +459,7 @@ model Station {
   dutyRosters          GateDutyRoster[]
   shiftAttendances     ShiftAttendance[]
   swapRequests         ShiftSwapRequest[]
+  attendanceExceptions AttendanceExceptionLog[]
 
   @@index([zone, division])
   @@index([code])
@@ -567,9 +571,12 @@ model ShiftAttendance {
   status           String          @default("PRESENT") // PRESENT, LATE, EARLY_LEAVING, OVERTIME, MANUAL_PENDING, MANUAL_APPROVED, REJECTED
   minutesLate      Int             @default(0)
 
-  // Remote Offline Cabin Sync Audit
-  isOfflineSync    Boolean         @default(false)
-  clientRecordedAt DateTime?       // Original punch timestamp on remote mobile device
+  // Remote Offline Cabin Sync Audit & Handover Context
+  isOfflineSync       Boolean         @default(false)
+  clientRecordedAt    DateTime?       // Original punch timestamp on remote mobile device
+  clientPunchId       String?         @unique // Idempotent local UUID preventing duplicate uploads
+  relieverUserId      Int?            // Optional reliever userId on CHECK_OUT
+  relieverDescription String?         // Handover description / reliever note on CHECK_OUT
 
   // Fallback audit
   isManualFallback Boolean         @default(false)
@@ -634,5 +641,29 @@ model FaceReenrollmentRequest {
 
   @@index([userId])
   @@index([status])
+}
+
+model AttendanceExceptionLog {
+  id               Int       @id @default(autoincrement())
+  userId           Int?
+  user             User?     @relation("ExceptionUser", fields: [userId], references: [id], onDelete: SetNull)
+  gateId           Int?
+  gate             LCGate?   @relation(fields: [gateId], references: [id], onDelete: SetNull)
+  stationId        Int?
+  station          Station?  @relation(fields: [stationId], references: [id], onDelete: SetNull)
+  exceptionType    String    // OFFLINE_SYNC_REJECTED | SUPERVISOR_FORCE_CHECKOUT
+  punchType        String?   // CHECK_IN | CHECK_OUT
+  reasonCode       String    // FACE_NOT_MATCHED, PROXY_FACE_DETECTED, GEOFENCE_BREACH, MOCK_GPS_DETECTED, NO_RELIEVER_ON_DUTY, NO_ACTIVE_CHECKIN, ACTIVE_DUTY_UNCLOSED, SUPERVISOR_FORCE_CHECKOUT
+  description      String
+  distanceMeters   Float?
+  clientRecordedAt DateTime?
+  actorUserId      Int?
+  actorUser        User?     @relation("ExceptionActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  createdAt        DateTime  @default(now())
+
+  @@index([stationId, createdAt])
+  @@index([gateId, createdAt])
+  @@index([userId, createdAt])
+  @@index([exceptionType])
 }
 

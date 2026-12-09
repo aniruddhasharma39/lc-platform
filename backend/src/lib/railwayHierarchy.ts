@@ -1058,22 +1058,6 @@ export async function resolveGateAlertRecipients(
 
   for (const item of matchedUsers) {
     const u = item.user;
-    const roleOrDesig = (u.designation || u.role?.name || '').trim().toLowerCase();
-
-    // Check if user is a Station Master
-    const isStationMaster =
-      roleOrDesig.includes('station master') ||
-      roleOrDesig === 'sm' ||
-      roleOrDesig === 'station manager';
-
-    // Verify the gate is strictly under this Station Master's station (or assigned)
-    const isGateUnderStation =
-      (u.stationId && gate.stationId && u.stationId === gate.stationId) ||
-      (Array.isArray(u.assignedGates) && u.assignedGates.some((ag: any) => ag.gateId === gate.id));
-
-    // SMS remains strictly restricted to Station Masters overseeing this gate's station.
-    // FCM Push is sent to all APPROVED users matching this gate's jurisdiction (Gatemen, PWI, CPWI, SM, ADEN, Sr. DEN, Admin).
-    const isEligibleForStationMasterAlerts = isStationMaster && isGateUnderStation;
 
     // -------------------------------------------------------------------------
     // Channel 1: FCM Push Notification (All APPROVED users matched to this Gate)
@@ -1093,29 +1077,11 @@ export async function resolveGateAlertRecipients(
     }
 
     // -------------------------------------------------------------------------
-    // Channel 2: SMS Alert (STRICTLY Station Master of this Gate's Station)
+    // Channel 2: SMS Alert (DISABLED for Station Masters / Gate Transitions)
+    // Gate-state SMS alerts removed per admin request; FCM Push remains active
+    // and Login/Signup OTP SMS remains active via auth routes.
     // -------------------------------------------------------------------------
-    if (isEligibleForStationMasterAlerts && u.mobile) {
-      const rawDigits = u.mobile.replace(/\D/g, '');
-      let cleanPhone = '';
-      if (rawDigits.length === 10) {
-        cleanPhone = rawDigits;
-      } else if (rawDigits.length === 12 && rawDigits.startsWith('91')) {
-        cleanPhone = rawDigits.slice(2);
-      } else if (rawDigits.length > 10) {
-        cleanPhone = rawDigits.slice(-10);
-      }
-      if (cleanPhone.length === 10 && !smsRecipientsMap.has(cleanPhone)) {
-        smsRecipientsMap.set(cleanPhone, {
-          userId: u.id,
-          fullName: u.fullName,
-          phone: cleanPhone,
-          designation: u.designation || u.role?.name || null,
-          department: u.department || null,
-          reason: item.reason
-        });
-      }
-    }
+    // Station Master SMS disabled; smsRecipientsMap remains empty.
 
     // -------------------------------------------------------------------------
     // Channel 3: Email Alert (DISABLED for Gate State Transitions)

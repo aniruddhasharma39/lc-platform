@@ -1370,9 +1370,12 @@ router.get('/attendance-exceptions', async (req: AuthRequest, res: Response, nex
         metrics: {
           totalExceptions: 0,
           lateArrivalsCount: 0,
+          extendedDutyCount: 0,
           unstaffedGateCount: 0,
           earlyDeparturesCount: 0,
           geofenceBreachCount: 0,
+          offlineRejectedCount: 0,
+          supervisorForceCheckoutCount: 0,
           totalDelayMinutes: 0,
           totalDelayHoursFormatted: '0m',
           safetyComplianceScore: 100,

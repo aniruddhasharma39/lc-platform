@@ -1,5 +1,5 @@
 import { Router, Response } from 'express';
-import { getISTDayOfWeek, getISTDateString, buildISTShiftDateTime } from '../lib/timeUtils';
+import { getISTDateString } from '../lib/timeUtils';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
@@ -62,13 +62,280 @@ export function calculateHaversineDistance(
 }
 
 /**
- * Returns today's date formatted as YYYY-MM-DD in local Indian Standard Time (IST).
+ * Returns YYYY-MM-DD in IST for a given Date.
  */
-export function getTodayDateString(): string {
-  const now = new Date();
-  const istOffset = 5.5 * 60 * 60 * 1000;
-  const istTime = new Date(now.getTime() + istOffset);
-  return istTime.toISOString().split('T')[0];
+export function getTodayDateString(date: Date = new Date()): string {
+  return getISTDateString(date);
+}
+
+/**
+ * Formats an LC gate number consistently as LC-XX.
+ */
+function formatGateLabel(lcNumber: string, locName?: string | null): string {
+  const cleanNum = lcNumber.startsWith('LC-') ? lcNumber : `LC-${lcNumber}`;
+  return locName ? `${cleanNum} (${locName})` : cleanNum;
+}
+
+/**
+ * Non-blocking helper to record operational exceptions (offline sync rejections & supervisor force checkouts).
+ */
+async function logAttendanceException(params: {
+  userId?: number | null;
+  gateId?: number | null;
+  stationId?: number | null;
+  exceptionType: 'OFFLINE_SYNC_REJECTED' | 'SUPERVISOR_FORCE_CHECKOUT';
+  punchType?: string | null;
+  reasonCode: string;
+  description: string;
+  distanceMeters?: number | null;
+  clientRecordedAt?: Date | null;
+  actorUserId?: number | null;
+}) {
+  try {
+    await prisma.attendanceExceptionLog.create({
+      data: {
+        userId: params.userId ?? null,
+        gateId: params.gateId ?? null,
+        stationId: params.stationId ?? null,
+        exceptionType: params.exceptionType,
+        punchType: params.punchType ?? null,
+        reasonCode: params.reasonCode,
+        description: params.description,
+        distanceMeters: params.distanceMeters ?? null,
+        clientRecordedAt: params.clientRecordedAt ?? null,
+        actorUserId: params.actorUserId ?? null,
+      },
+    });
+  } catch (err: any) {
+    console.warn('[AttendanceExceptionLog] Failed to record exception log:', err?.message);
+  }
+}
+
+/**
+ * Resolves the target LC Gate strictly from UserGate assignment (no 400m station fallback).
+ */
+async function resolveStrictGateTarget(
+  user: any,
+  requestedGateId: number | null,
+  reqUser: any
+): Promise<{
+  ok: true;
+  gate: any;
+  gateId: number;
+  stationId: number;
+  targetLat: number;
+  targetLon: number;
+  allowedRadius: number;
+} | {
+  ok: false;
+  statusCode: number;
+  code: string;
+  error: string;
+}> {
+  const assignedList: any[] = Array.isArray(user.assignedGates) ? user.assignedGates : [];
+
+  if (requestedGateId) {
+    const isAssigned = assignedList.some((ag) => ag.gateId === requestedGateId);
+    const hasScope = isAssigned || (await verifyGateAccess(reqUser, requestedGateId, prisma));
+    if (!hasScope) {
+      return {
+        ok: false,
+        statusCode: 403,
+        code: 'FORBIDDEN_JURISDICTION',
+        error: 'Forbidden: You are not authorized to mark attendance for this LC Gate.',
+      };
+    }
+    const gate = await prisma.lCGate.findUnique({
+      where: { id: requestedGateId },
+      include: { station: true },
+    });
+    if (!gate) {
+      return {
+        ok: false,
+        statusCode: 404,
+        code: 'GATE_NOT_FOUND',
+        error: 'LC Gate not found.',
+      };
+    }
+    if (!gate.stationId) {
+      return {
+        ok: false,
+        statusCode: 400,
+        code: 'STATION_REQUIRED',
+        error: 'Target LC Gate does not have a valid station assignment.',
+      };
+    }
+    return {
+      ok: true,
+      gate,
+      gateId: gate.id,
+      stationId: gate.stationId,
+      targetLat: gate.latitude ?? 25.5941,
+      targetLon: gate.longitude ?? 85.1376,
+      allowedRadius: 150,
+    };
+  }
+
+  if (assignedList.length > 0 && assignedList[0].gate) {
+    const gate = await prisma.lCGate.findUnique({
+      where: { id: assignedList[0].gate.id },
+      include: { station: true },
+    });
+    if (gate && gate.stationId) {
+      return {
+        ok: true,
+        gate,
+        gateId: gate.id,
+        stationId: gate.stationId,
+        targetLat: gate.latitude ?? 25.5941,
+        targetLon: gate.longitude ?? 85.1376,
+        allowedRadius: 150,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    statusCode: 403,
+    code: 'NO_GATE_ASSIGNED',
+    error: 'No LC Gate assigned to your account. Gate attendance is strictly limited to assigned LC gates (150m perimeter).',
+  };
+}
+
+/**
+ * Returns all staff members currently ON_DUTY at the given gate (latest non-rejected punch is CHECK_IN at this gate).
+ */
+async function getCurrentlyOnDutyAtGate(gateId: number, asOfTime?: Date) {
+  const userFilter: any = {
+    OR: [
+      { assignedGates: { some: { gateId } } },
+      { shiftAttendances: { some: { gateId } } },
+    ],
+  };
+
+  const whereClause: any = {
+    status: { not: 'REJECTED' },
+    user: userFilter,
+  };
+  if (asOfTime) {
+    whereClause.timestamp = { lte: asOfTime };
+  }
+
+  const latestPunches = await prisma.shiftAttendance.findMany({
+    where: whereClause,
+    distinct: ['userId'],
+    orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+    include: {
+      user: {
+        select: { id: true, fullName: true, employeeId: true, designation: true },
+      },
+    },
+  });
+
+  return latestPunches
+    .filter((p) => p.type === 'CHECK_IN' && p.gateId === gateId)
+    .map((p) => ({
+      attendanceId: p.id,
+      userId: p.userId,
+      fullName: p.user.fullName,
+      employeeId: p.user.employeeId,
+      designation: p.user.designation || 'Gateman',
+      checkInTime: p.timestamp,
+      similarityScore: p.similarityScore,
+      isOfflineSync: p.isOfflineSync,
+    }));
+}
+
+/**
+ * Performs Amazon Rekognition 1:N anti-proxy verification + 1:1 reference comparison.
+ */
+async function verifyBiometricFace(user: any, imageBuffer: Buffer): Promise<{
+  matched: boolean;
+  proxyDetected: boolean;
+  similarityScore: number;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
+  let similarityScore = 0;
+  let faceMatched = false;
+
+  const staffIdentifier = user.employeeId?.trim() || `uid_${user.id}`;
+  const expectedExternalId = `emp_${staffIdentifier}`.replace(/[^a-zA-Z0-9_.\-:]/g, '_');
+
+  const searchRes = await searchFaceInCollection({
+    imageBytes: imageBuffer,
+    faceMatchThreshold: DEFAULT_SIMILARITY_THRESHOLD,
+  });
+
+  if (searchRes.success) {
+    const isMatchedToThisUser =
+      (user.faceId && searchRes.matchedFaceId === user.faceId) ||
+      (searchRes.externalImageId && searchRes.externalImageId === expectedExternalId);
+
+    if (isMatchedToThisUser) {
+      if ((searchRes.similarity ?? 0) >= DEFAULT_SIMILARITY_THRESHOLD) {
+        faceMatched = true;
+        similarityScore = searchRes.similarity!;
+      }
+    } else {
+      console.warn(
+        `[Proxy Detection] Logged in as ${user.employeeId} (${user.fullName}), but live face matched another staff member: ${searchRes.externalImageId} (${searchRes.matchedFaceId})`
+      );
+      return {
+        matched: false,
+        proxyDetected: true,
+        similarityScore: 0,
+        errorCode: 'PROXY_FACE_DETECTED',
+        errorMessage: 'Biometric verification failed: Captured face belongs to a different registered employee.',
+      };
+    }
+  }
+
+  // 1:1 Fallback comparison directly against this user's enrolled reference image
+  if (!faceMatched && user.faceImageKey) {
+    let refBytes: Buffer | null = null;
+    if (user.faceImageKey.startsWith('http')) {
+      try {
+        const resp = await fetch(user.faceImageKey);
+        if (resp.ok) {
+          const arrayBuf = await resp.arrayBuffer();
+          refBytes = Buffer.from(arrayBuf);
+        }
+      } catch (fetchErr: any) {
+        console.warn('[Rekognition 1:1] Failed to fetch reference image:', fetchErr.message);
+      }
+    } else if (fs.existsSync(path.join(process.cwd(), user.faceImageKey))) {
+      refBytes = fs.readFileSync(path.join(process.cwd(), user.faceImageKey));
+    }
+
+    if (refBytes) {
+      const compRes = await compareFaceImages({
+        sourceBytes: refBytes,
+        targetBytes: imageBuffer,
+        similarityThreshold: DEFAULT_SIMILARITY_THRESHOLD,
+      });
+      if (compRes.success && compRes.isMatch && (compRes.similarity ?? 0) >= DEFAULT_SIMILARITY_THRESHOLD) {
+        faceMatched = true;
+        similarityScore = compRes.similarity!;
+      }
+    }
+  }
+
+  if (!faceMatched) {
+    return {
+      matched: false,
+      proxyDetected: false,
+      similarityScore: Math.round(similarityScore),
+      errorCode: 'FACE_NOT_MATCHED',
+      errorMessage: 'Facial verification failed: Face does not match the registered profile.',
+    };
+  }
+
+  return {
+    matched: true,
+    proxyDetected: false,
+    similarityScore: Math.round(similarityScore * 10) / 10,
+  };
 }
 
 // =========================================================================
@@ -210,18 +477,19 @@ router.post('/enroll-face', authenticate, upload.single('image'), async (req: Au
 
 /**
  * GET /api/v1/attendance/active-duty
- * Returns today's assigned shift, location coordinates, allowed radius, and attendance state.
+ * Returns assigned LC Gate, 150m perimeter, roster-free duty status, live reliever handover status, and today's sessions.
  */
 router.get('/active-duty', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const today = getTodayDateString();
     const userId = req.user!.id;
+    const requestedGateId = req.query.gateId ? parseInt(req.query.gateId as string, 10) : null;
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
       include: {
         station: true,
-        assignedGates: { include: { gate: true } },
+        assignedGates: { include: { gate: { include: { station: true } } } },
       },
     });
 
@@ -229,349 +497,200 @@ router.get('/active-duty', authenticate, async (req: AuthRequest, res: Response)
       return res.status(404).json({ error: 'User not found' });
     }
 
-    // Find active duty roster for today (Dynamic 2-Tier Fallback: Specific Date Override -> Permanent Master Cycle)
-    // Supports Duty Swaps: either original assigned gateman (not swapped away) or active substitute gateman
-    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const todayDayOfWeek = getISTDayOfWeek();
+    const assignedGatesList = user.assignedGates
+      .filter((ag) => ag.gate)
+      .map((ag) => ({
+        id: ag.gate.id,
+        lcNumber: ag.gate.lcNumber,
+        name: formatGateLabel(ag.gate.lcNumber, ag.gate.locationName),
+        locationName: ag.gate.locationName,
+        latitude: ag.gate.latitude ?? 25.5941,
+        longitude: ag.gate.longitude ?? 85.1376,
+        stationId: ag.gate.stationId,
+        stationName: ag.gate.station?.name || null,
+      }));
 
-    let roster = await prisma.gateDutyRoster.findFirst({
+    // Check latest attendance record (across all days so overnight/multi-day unclosed shifts stay visible)
+    const latestAttendance = await prisma.shiftAttendance.findFirst({
+      where: { userId, status: { not: 'REJECTED' } },
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      include: { gate: true },
+    });
+
+    const isCurrentlyOnDuty = Boolean(latestAttendance && latestAttendance.type === 'CHECK_IN');
+    const checkIn = isCurrentlyOnDuty ? latestAttendance : null;
+    const checkOut = !isCurrentlyOnDuty && latestAttendance?.type === 'CHECK_OUT' ? latestAttendance : null;
+    const dutyStatus = isCurrentlyOnDuty ? 'ON_DUTY' : 'PENDING_CHECK_IN';
+
+    // Determine target gate: if currently ON_DUTY use checkIn.gateId, else requested or primary assigned gate
+    const effectiveRequestedGateId = requestedGateId || (checkIn?.gateId ?? null);
+    const gateResolution = await resolveStrictGateTarget(user, effectiveRequestedGateId, req.user!);
+
+    // Build chronological sessions for today (plus open overnight checkIn if applicable)
+    const todayPunches = await prisma.shiftAttendance.findMany({
       where: {
-        OR: [
-          { gatemanUserId: userId, isSwapped: false },
-          { activeGatemanUserId: userId }
-        ],
+        userId,
         date: today,
-        isPermanent: false,
+        status: { not: 'REJECTED' },
       },
       include: {
-        gate: true,
-        station: true,
-        gateman: { select: { id: true, fullName: true, employeeId: true } },
-        activeGateman: { select: { id: true, fullName: true, employeeId: true } }
+        gate: { select: { id: true, lcNumber: true, locationName: true } },
       },
-      orderBy: { id: 'desc' },
+      orderBy: [{ timestamp: 'asc' }, { id: 'asc' }],
     });
 
-    if (!roster) {
-      // Bug 1.6 fix: do not fall back to permanent cycle if a specific override (e.g. swapped away or '-') exists for this user today
-      const hasSpecificOverrideForUser = await prisma.gateDutyRoster.findFirst({
-        where: {
-          gatemanUserId: userId,
-          date: today,
-          isPermanent: false,
-        },
-        select: { id: true },
-      });
-
-      if (!hasSpecificOverrideForUser) {
-        roster = await prisma.gateDutyRoster.findFirst({
-          where: {
-            OR: [
-              { gatemanUserId: userId, isSwapped: false },
-              { activeGatemanUserId: userId }
-            ],
-            dayOfWeek: todayDayOfWeek,
-            isPermanent: true,
-          },
-          include: {
-            gate: true,
-            station: true,
-            gateman: { select: { id: true, fullName: true, employeeId: true } },
-            activeGateman: { select: { id: true, fullName: true, employeeId: true } }
-          },
-          orderBy: { id: 'desc' },
-        });
-      }
-    }
-
-    // Determine target location and geofence radius
-    let targetLocation = null;
-    let allowedRadius = 150; // Default 150m for LC Gates
-
-    const formatGateLabel = (lcNumber: string, locName?: string | null) => {
-      const cleanNum = lcNumber.startsWith('LC-') ? lcNumber : `LC-${lcNumber}`;
-      return locName ? `${cleanNum} (${locName})` : cleanNum;
-    };
-
-    if (roster && roster.gate) {
-      targetLocation = {
-        type: 'GATE',
-        id: roster.gate.id,
-        name: formatGateLabel(roster.gate.lcNumber, roster.gate.locationName),
-        latitude: roster.gate.latitude ?? 25.5941,
-        longitude: roster.gate.longitude ?? 85.1376,
-      };
-      allowedRadius = 150;
-    } else if (user.assignedGates.length > 0) {
-      const primaryGate = user.assignedGates[0].gate;
-      targetLocation = {
-        type: 'GATE',
-        id: primaryGate.id,
-        name: formatGateLabel(primaryGate.lcNumber, primaryGate.locationName),
-        latitude: primaryGate.latitude ?? 25.5941,
-        longitude: primaryGate.longitude ?? 85.1376,
-      };
-      allowedRadius = 150;
-    } else if (user.station) {
-      // Restkeeper station-level scope
-      targetLocation = {
-        type: 'STATION',
-        id: user.station.id,
-        name: `${user.station.name} (${user.station.code})`,
-        latitude: user.station.latitude ?? 25.5941,
-        longitude: user.station.longitude ?? 85.1376,
-      };
-      allowedRadius = 400; // 400m for Station perimeter
-    }
-
-    // Check today's attendance logs
-    // Bug 1.2 fix: also look back 24h for an unclosed CHECK_IN from a night shift that crossed midnight
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const lastActiveDuty = await prisma.shiftAttendance.findFirst({
-      where: {
-        userId,
-        type: 'CHECK_IN',
-        status: { not: 'REJECTED' },
-        timestamp: { gte: twentyFourHoursAgo },
-      },
-      orderBy: { timestamp: 'desc' },
-    });
-
-    const todayAttendances = await prisma.shiftAttendance.findMany({
-      where: {
-        userId,
-        date: today,
-        status: { not: 'REJECTED' },
-      },
-      orderBy: { timestamp: 'asc' },
-    });
-
-    // If the most-recent CHECK_IN has no corresponding CHECK_OUT (anywhere), treat as ON_DUTY
-    let checkIn = todayAttendances.find(a => a.type === 'CHECK_IN') || null;
-    let checkOut = todayAttendances.find(a => a.type === 'CHECK_OUT') || null;
-
-    // Night-shift crossover: today has no CHECK_IN yet, but there IS an open one from yesterday
-    if (!checkIn && lastActiveDuty) {
-      const hasMatchingCheckOut = await prisma.shiftAttendance.findFirst({
-        where: {
-          userId,
-          type: 'CHECK_OUT',
-          rosterId: lastActiveDuty.rosterId ?? undefined,
-          timestamp: { gt: lastActiveDuty.timestamp },
-        },
-      });
-      if (!hasMatchingCheckOut) {
-        // Treat the overnight check-in as today's active duty
-        checkIn = lastActiveDuty;
-        // Also resolve roster from lastActiveDuty.rosterId if today's roster not found
-        if (!roster && lastActiveDuty.rosterId) {
-          roster = await prisma.gateDutyRoster.findUnique({
-            where: { id: lastActiveDuty.rosterId },
-            include: {
-              gate: true,
-              station: true,
-              gateman: { select: { id: true, fullName: true, employeeId: true } },
-              activeGateman: { select: { id: true, fullName: true, employeeId: true } },
-            },
+    const todaySessions: any[] = [];
+    let pendingOpen: any = null;
+    for (const p of todayPunches) {
+      if (p.type === 'CHECK_IN') {
+        if (pendingOpen) {
+          todaySessions.push({
+            checkIn: pendingOpen,
+            checkOut: null,
+            durationMinutes: null,
+            status: 'ON_DUTY',
+          });
+        }
+        pendingOpen = p;
+      } else if (p.type === 'CHECK_OUT') {
+        if (pendingOpen) {
+          const durationMinutes = Math.max(
+            0,
+            Math.round((p.timestamp.getTime() - pendingOpen.timestamp.getTime()) / 60000)
+          );
+          todaySessions.push({
+            checkIn: pendingOpen,
+            checkOut: p,
+            durationMinutes,
+            status: 'COMPLETED',
+          });
+          pendingOpen = null;
+        } else {
+          // Overnight check-out closing yesterday's check-in
+          todaySessions.push({
+            checkIn: null,
+            checkOut: p,
+            durationMinutes: null,
+            status: 'COMPLETED',
           });
         }
       }
     }
-
-    let dutyStatus = 'PENDING_CHECK_IN';
-    if (checkOut) {
-      dutyStatus = 'COMPLETED';
-    } else if (checkIn) {
-      dutyStatus = checkIn.status === 'MANUAL_PENDING' ? 'MANUAL_PENDING' : 'ON_DUTY';
-    }
-
-    // Check shift handover status: determine if incoming reliever for next shift has checked in
-    let handoverContext: any = null;
-    if (roster && roster.gateId) {
-      // Bug 1.2 fix: if overnight shift (endTime <= startTime), look for next shift on roster start date + 1 day
-      const isOvernight = Boolean(roster.endTime && roster.startTime && roster.endTime <= roster.startTime);
-      let nextDateStr = (roster.date && roster.date !== 'PERMANENT') ? roster.date : (checkIn?.date || today);
-      if (isOvernight) {
-        const [ry, rm, rd] = nextDateStr.split('-').map(Number);
-        const nextDt = new Date(Date.UTC(ry, (rm || 1) - 1, (rd || 1) + 1));
-        nextDateStr = nextDt.toISOString().split('T')[0];
-      }
-
-      const nextShift = await prisma.gateDutyRoster.findFirst({
-        where: {
-          gateId: roster.gateId,
-          date: nextDateStr,
-          startTime: { gte: roster.endTime },
-          id: { not: roster.id },
-        },
-        include: {
-          gateman: { select: { id: true, fullName: true, employeeId: true, mobile: true } },
-          activeGateman: { select: { id: true, fullName: true, employeeId: true, mobile: true } },
-        },
-        orderBy: { startTime: 'asc' },
+    if (pendingOpen) {
+      todaySessions.push({
+        checkIn: pendingOpen,
+        checkOut: null,
+        durationMinutes: Math.max(0, Math.round((Date.now() - pendingOpen.timestamp.getTime()) / 60000)),
+        status: 'ON_DUTY',
       });
-
-      if (nextShift) {
-        const nextReliever = nextShift.activeGateman || nextShift.gateman;
-        const relieverCheckIn = await prisma.shiftAttendance.findFirst({
-          where: {
-            gateId: roster.gateId,
-            date: nextDateStr,
-            userId: nextReliever.id,
-            type: 'CHECK_IN',
-            status: { not: 'REJECTED' },
-          },
-          orderBy: { timestamp: 'desc' },
-        });
-
-        handoverContext = {
-          hasNextShift: true,
-          shiftName: nextShift.shiftName,
-          startTime: nextShift.startTime,
-          endTime: nextShift.endTime,
-          reliever: {
-            id: nextReliever.id,
-            fullName: nextReliever.fullName,
-            employeeId: nextReliever.employeeId,
-          },
-          isRelieverCheckedIn: !!relieverCheckIn,
-          relieverCheckInTime: relieverCheckIn ? relieverCheckIn.timestamp : null,
-        };
-      }
+    } else if (isCurrentlyOnDuty && checkIn && checkIn.date !== today) {
+      todaySessions.push({
+        checkIn,
+        checkOut: null,
+        durationMinutes: Math.max(0, Math.round((Date.now() - checkIn.timestamp.getTime()) / 60000)),
+        status: 'ON_DUTY',
+      });
     }
+
+    if (!gateResolution.ok) {
+      return res.json({
+        success: true,
+        today,
+        noGateAssigned: true,
+        gateAssignmentError: gateResolution.error,
+        user: {
+          id: user.id,
+          fullName: user.fullName,
+          employeeId: user.employeeId,
+          designation: user.designation,
+          isFaceEnrolled: user.isFaceEnrolled,
+        },
+        assignedGates: assignedGatesList,
+        roster: null,
+        targetLocation: null,
+        allowedRadius: 150,
+        dutyStatus: 'NO_GATE_ASSIGNED',
+        checkIn,
+        checkOut,
+        todaySessions,
+        handoverContext: null,
+      });
+    }
+
+    const activeGate = gateResolution.gate;
+    const targetLocation = {
+      type: 'GATE',
+      id: activeGate.id,
+      lcNumber: activeGate.lcNumber,
+      name: formatGateLabel(activeGate.lcNumber, activeGate.locationName),
+      latitude: activeGate.latitude ?? 25.5941,
+      longitude: activeGate.longitude ?? 85.1376,
+    };
+
+    // Roster-free live handover context: check which OTHER gatemen are currently ON_DUTY at this gate
+    const gateOnDuty = await getCurrentlyOnDutyAtGate(activeGate.id);
+    const otherOnDuty = gateOnDuty.filter((g) => g.userId !== userId);
+
+    // Fetch other gatemen assigned to this gate so offline Check-Out lets A pick/confirm who arrived
+    const otherAssignedRows = await prisma.userGate.findMany({
+      where: {
+        gateId: activeGate.id,
+        userId: { not: userId },
+        user: { status: 'APPROVED' },
+      },
+      include: {
+        user: {
+          select: { id: true, fullName: true, employeeId: true, designation: true },
+        },
+      },
+    });
+
+    const handoverContext = {
+      gateId: activeGate.id,
+      gateName: activeGate.lcNumber.startsWith('LC-') ? activeGate.lcNumber : `LC-${activeGate.lcNumber}`,
+      onDutyCount: gateOnDuty.length,
+      isRelieverCheckedIn: otherOnDuty.length > 0,
+      relievers: otherOnDuty,
+      reliever: otherOnDuty[0]
+        ? {
+            id: otherOnDuty[0].userId,
+            fullName: otherOnDuty[0].fullName,
+            employeeId: otherOnDuty[0].employeeId,
+            designation: otherOnDuty[0].designation,
+          }
+        : null,
+      relieverCheckInTime: otherOnDuty[0]?.checkInTime || null,
+      gateStaffMembers: otherAssignedRows.map((r) => ({
+        id: r.user.id,
+        fullName: r.user.fullName,
+        employeeId: r.user.employeeId,
+        designation: r.user.designation || 'Gateman',
+      })),
+    };
 
     return res.json({
       success: true,
       today,
+      noGateAssigned: false,
       user: {
         id: user.id,
         fullName: user.fullName,
+        employeeId: user.employeeId,
         designation: user.designation,
         isFaceEnrolled: user.isFaceEnrolled,
       },
-      roster: roster ? {
-        id: roster.id,
-        shiftName: roster.shiftName,
-        startTime: roster.startTime,
-        endTime: roster.endTime,
-        gateId: roster.gate.id,
-        gateName: roster.gate.lcNumber.startsWith('LC-') ? roster.gate.lcNumber : `LC-${roster.gate.lcNumber}`,
-        locationName: roster.gate.locationName,
-        stationName: roster.station.name,
-        isSwapped: roster.isSwapped,
-        isSubstitute: roster.gatemanUserId !== userId,
-        originalGateman: roster.gatemanUserId !== userId ? roster.gateman : null,
-      } : null,
+      assignedGates: assignedGatesList,
+      roster: null, // Roster is decoupled from Attendance
       targetLocation,
-      allowedRadius,
+      allowedRadius: 150,
       dutyStatus,
       checkIn,
       checkOut,
+      todaySessions,
       handoverContext,
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to fetch active duty' });
-  }
-});
-
-async function hasAttendanceGateScope(reqUser: any, gateId: number): Promise<boolean> {
-  if (await verifyGateAccess(reqUser, gateId, prisma)) return true;
-  const today = getTodayDateString();
-  const todayDayOfWeek = getISTDayOfWeek();
-  const rostered = await prisma.gateDutyRoster.findFirst({
-    where: {
-      gateId,
-      OR: [
-        { gatemanUserId: reqUser.id, isSwapped: false },
-        { activeGatemanUserId: reqUser.id },
-      ],
-      AND: [
-        {
-          OR: [
-            { date: today, isPermanent: false },
-            { dayOfWeek: todayDayOfWeek, isPermanent: true },
-          ],
-        },
-      ],
-    },
-    select: { id: true },
-  });
-  return rostered !== null;
-}
-
-async function hasAttendanceStationScope(reqUser: any, userStationId: number | null | undefined, stationId: number): Promise<boolean> {
-  if (isDeveloperUser(reqUser)) return true;
-  if (userStationId && userStationId === stationId) return true;
-  const gateScopeWhere = await buildUserGateWhereClause(reqUser, prisma);
-  const matchedGate = await prisma.lCGate.findFirst({
-    where: { AND: [{ stationId }, gateScopeWhere] },
-    select: { id: true },
-  });
-  return matchedGate !== null;
-}
-
-/**
- * GET /api/v1/attendance/gate-shifts-today
- * Returns today's scheduled shifts at a given gate so an on-site reliever can select whom they are relieving.
- */
-router.get('/gate-shifts-today', authenticate, async (req: AuthRequest, res: Response) => {
-  try {
-    const gateId = req.query.gateId ? parseInt(req.query.gateId as string) : null;
-    if (!gateId) {
-      return res.status(400).json({ error: 'gateId query parameter is required' });
-    }
-    if (!(await hasAttendanceGateScope(req.user!, gateId))) {
-      return res.status(403).json({ error: 'Forbidden: You do not have jurisdiction over this LC Gate.' });
-    }
-
-    const today = getTodayDateString();
-    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const todayDayOfWeek = getISTDayOfWeek();
-
-    const shiftInclude = {
-      gateman: { select: { id: true, fullName: true, employeeId: true, mobile: true } },
-      activeGateman: { select: { id: true, fullName: true, employeeId: true } },
-      gate: { select: { id: true, lcNumber: true, locationName: true } },
-    };
-
-    let shifts = await prisma.gateDutyRoster.findMany({
-      where: {
-        gateId,
-        date: today,
-        isPermanent: false,
-      },
-      include: shiftInclude,
-      orderBy: { startTime: 'asc' },
-    });
-
-    if (shifts.length === 0) {
-      shifts = await prisma.gateDutyRoster.findMany({
-        where: {
-          gateId,
-          dayOfWeek: todayDayOfWeek,
-          isPermanent: true,
-        },
-        include: shiftInclude,
-        orderBy: { startTime: 'asc' },
-      });
-    }
-
-    res.json({
-      success: true,
-      today,
-      count: shifts.length,
-      shifts: shifts.map(s => ({
-        id: s.id,
-        shiftName: s.shiftName,
-        startTime: s.startTime,
-        endTime: s.endTime,
-        rosteredGateman: s.gateman,
-        activeGateman: s.activeGateman || s.gateman,
-        isSwapped: s.isSwapped,
-      })),
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to fetch gate shifts' });
   }
 });
 
@@ -581,7 +700,8 @@ router.get('/gate-shifts-today', authenticate, async (req: AuthRequest, res: Res
 
 /**
  * POST /api/v1/attendance/mark
- * Marks shift Check-In or Check-Out with live GPS geofence verification and Rekognition facial match.
+ * Marks Check-In or Check-Out with strict gate-only 150m geofence, Rekognition face match,
+ * and reliever handover lock on Check-Out.
  */
 router.post('/mark', authenticate, upload.single('image'), async (req: AuthRequest, res: Response) => {
   try {
@@ -593,15 +713,29 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
       isMockedLocation: reqIsMockedLocation,
       isOfflineSync: reqIsOfflineSync,
       clientRecordedAt: reqClientRecordedAt,
-      rosterId,
+      clientPunchId: reqClientPunchId,
       gateId,
-      stationId,
-      isSubstitute: reqIsSubstitute,
-      rosteredUserId: reqRosteredUserId,
-      substituteType,
-      substituteReason,
-      swapRequestId,
+      relieverDescription: reqRelieverDescription,
     } = req.body;
+
+    if (reqClientPunchId) {
+      const existing = await prisma.shiftAttendance.findUnique({
+        where: { clientPunchId: String(reqClientPunchId) },
+        include: {
+          gate: true,
+          station: true,
+          user: { select: { fullName: true, employeeId: true, designation: true } },
+        },
+      });
+      if (existing) {
+        return res.json({
+          success: true,
+          alreadySynced: true,
+          message: 'Attendance punch already recorded earlier.',
+          attendance: existing,
+        });
+      }
+    }
 
     const isMock = reqIsMockedLocation === true || reqIsMockedLocation === 'true';
     if (isMock) {
@@ -640,34 +774,27 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
 
     if (!user.isFaceEnrolled || !user.faceId) {
       return res.status(403).json({
-        error: 'Mandatory Facial Biometric Registration required before marking shift attendance.',
+        error: 'Mandatory Facial Biometric Registration required before marking gate attendance.',
         needsEnrollment: true,
       });
     }
 
-    const today = getTodayDateString();
-
-    // =========================================================================
-    // STRICT SHIFT SEQUENCE & STATE MACHINE LOCK
-    // =========================================================================
-    // Find the most recent attendance record for this user
+    // Strict shift sequence state lock
     const lastAttendance = await prisma.shiftAttendance.findFirst({
       where: { userId: user.id, status: { not: 'REJECTED' } },
-      orderBy: { id: 'desc' },
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
       include: { gate: true },
     });
 
     if (type === 'CHECK_IN') {
-      // 1. Prevent Check-In if user has an active, unclosed shift
       if (lastAttendance && lastAttendance.type === 'CHECK_IN') {
         return res.status(400).json({
           success: false,
           code: 'ACTIVE_DUTY_UNCLOSED',
-          error: `Unclosed shift detected: You are already checked in for ${lastAttendance.shiftName} (${lastAttendance.date}). You must complete Check-Out before checking in for a new shift.`,
+          error: `You are already checked in (${lastAttendance.date}). Please complete Check-Out first.`,
         });
       }
     } else if (type === 'CHECK_OUT') {
-      // 2. Prevent Check-Out if there is no active Check-In to close
       if (!lastAttendance || lastAttendance.type !== 'CHECK_IN') {
         return res.status(400).json({
           success: false,
@@ -677,151 +804,69 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
       }
     }
 
-    // 1. Resolve Target Gate / Station coordinates for geofence validation
-    let targetLat = 25.5941;
-    let targetLon = 85.1376;
-    let allowedRadius = 150;
-    let resolvedGateId = gateId ? parseInt(gateId) : null;
-    let resolvedStationId = stationId ? parseInt(stationId) : user.stationId;
+    // Resolve gate strictly (never 400m station fallback). On CHECK_OUT, default to the gate where user checked in.
+    const requestedGateId = gateId
+      ? parseInt(gateId, 10)
+      : (type === 'CHECK_OUT' && lastAttendance?.gateId ? lastAttendance.gateId : null);
+    const gateRes = await resolveStrictGateTarget(user, requestedGateId, req.user!);
+    if (!gateRes.ok) {
+      return res.status(gateRes.statusCode).json({
+        success: false,
+        code: gateRes.code,
+        error: gateRes.error,
+      });
+    }
 
-    if (resolvedGateId) {
-      if (!(await hasAttendanceGateScope(req.user!, resolvedGateId))) {
-        return res.status(403).json({ error: 'Forbidden: You are not authorized to mark attendance for this LC Gate.' });
-      }
-      const gate = await prisma.lCGate.findUnique({ where: { id: resolvedGateId } });
-      if (!gate) {
-        return res.status(404).json({ error: 'LC Gate not found' });
-      }
-      if (gate.latitude && gate.longitude) {
-        targetLat = gate.latitude;
-        targetLon = gate.longitude;
-      }
-      resolvedStationId = gate.stationId || resolvedStationId;
-    } else {
-      if (stationId && resolvedStationId && !(await hasAttendanceStationScope(req.user!, user.stationId, resolvedStationId))) {
-        return res.status(403).json({ error: 'Forbidden: Target station is outside your jurisdiction.' });
-      }
-      if (user.assignedGates.length > 0 && user.assignedGates[0].gate) {
-        const gate = user.assignedGates[0].gate;
-        resolvedGateId = gate.id;
-        if (gate.latitude && gate.longitude) {
-          targetLat = gate.latitude;
-          targetLon = gate.longitude;
-        }
-        resolvedStationId = gate.stationId || resolvedStationId;
-      } else if (user.station && user.station.latitude && user.station.longitude) {
-        targetLat = user.station.latitude;
-        targetLon = user.station.longitude;
-        allowedRadius = 400; // Restkeeper station scope
+    // Handover Lock: on CHECK_OUT, at least 1 OTHER gateman must be currently ON_DUTY at the same gate
+    let otherRelievers: Awaited<ReturnType<typeof getCurrentlyOnDutyAtGate>> = [];
+    if (type === 'CHECK_OUT') {
+      const gateOnDuty = await getCurrentlyOnDutyAtGate(gateRes.gateId);
+      otherRelievers = gateOnDuty.filter((g) => g.userId !== user.id);
+      if (otherRelievers.length === 0) {
+        return res.status(400).json({
+          success: false,
+          code: 'NO_RELIEVER_ON_DUTY',
+          error: `Cannot Check-Out yet: Another gateman assigned to ${formatGateLabel(gateRes.gate.lcNumber)} must Check-In first before you can check out.`,
+        });
       }
     }
 
-    if (!resolvedStationId) {
-      return res.status(400).json({ error: 'No station assignment found for attendance.' });
-    }
-
-    // 2. Haversine Distance Check
-    const distanceMeters = calculateHaversineDistance(userLat, userLon, targetLat, targetLon);
-    const geofencePassed = distanceMeters <= allowedRadius;
-
-    if (!geofencePassed) {
+    // Haversine Distance Check (strict 150m LC Gate perimeter)
+    const distanceMeters = calculateHaversineDistance(userLat, userLon, gateRes.targetLat, gateRes.targetLon);
+    if (distanceMeters > gateRes.allowedRadius) {
       return res.status(403).json({
         success: false,
         code: 'GEOFENCE_BREACH',
         distanceMeters: Math.round(distanceMeters),
-        allowedRadius,
-        error: `Geofence breach: You are ${Math.round(distanceMeters)}m away from assigned duty location (max allowed: ${allowedRadius}m). You must be physically present at the gate/station to mark attendance.`,
+        allowedRadius: gateRes.allowedRadius,
+        error: `Geofence breach: You are ${Math.round(distanceMeters)}m away from ${formatGateLabel(gateRes.gate.lcNumber)} (max allowed: ${gateRes.allowedRadius}m).`,
       });
     }
 
-    // 3. Facial Biometric Verification
+    // Extract selfie image buffer & run biometric match
     let imageBuffer: Buffer | null = null;
     if (req.file && req.file.buffer) {
       imageBuffer = req.file.buffer;
     } else if (req.body.imageBase64) {
-      const cleanBase64 = req.body.imageBase64.replace(/^data:image\/\w+;base64,/, '');
+      const cleanBase64 = String(req.body.imageBase64).replace(/^data:image\/\w+;base64,/, '');
       imageBuffer = Buffer.from(cleanBase64, 'base64');
     }
-
     if (!imageBuffer) {
-      return res.status(400).json({ error: 'Live selfie image is required for biometric attendance' });
+      return res.status(400).json({ error: 'Live selfie image is required for biometric attendance.' });
     }
 
-    // Call Amazon Rekognition
-    let similarityScore = 0;
-    let faceMatched = false;
-
-    const searchRes = await searchFaceInCollection({
-      imageBytes: imageBuffer,
-      faceMatchThreshold: DEFAULT_SIMILARITY_THRESHOLD,
-    });
-
-    // Expected ExternalImageId format: emp_{employeeId}
-    const staffIdentifier = user.employeeId?.trim() || `uid_${user.id}`;
-    const expectedExternalId = `emp_${staffIdentifier}`.replace(/[^a-zA-Z0-9_.\-:]/g, '_');
-
-    if (searchRes.success) {
-      const isMatchedToThisUser =
-        (user.faceId && searchRes.matchedFaceId === user.faceId) ||
-        (searchRes.externalImageId && searchRes.externalImageId === expectedExternalId);
-
-      if (isMatchedToThisUser) {
-        if ((searchRes.similarity ?? 0) >= DEFAULT_SIMILARITY_THRESHOLD) {
-          faceMatched = true;
-          similarityScore = searchRes.similarity!;
-        }
-      } else {
-        // PROXY DETECTED: The camera captured a face that belongs to ANOTHER employee in the database!
-        console.warn(`[Proxy Detection] Logged in as ${user.employeeId} (${user.fullName}), but live face matched another staff member: ${searchRes.externalImageId} (${searchRes.matchedFaceId})!`);
-        return res.status(422).json({
-          success: false,
-          code: 'PROXY_FACE_DETECTED',
-          error: 'Biometric verification failed: Face does not match your registered profile. Please look directly into the camera with clear lighting and try again.',
-        });
-      }
-    }
-
-    // 1:1 Fallback comparison directly against enrolled reference image (only for this user)
-    if (!faceMatched && user.faceImageKey) {
-      let refBytes: Buffer | null = null;
-      if (user.faceImageKey.startsWith('http')) {
-        try {
-          const resp = await fetch(user.faceImageKey);
-          if (resp.ok) {
-            const arrayBuf = await resp.arrayBuffer();
-            refBytes = Buffer.from(arrayBuf);
-          }
-        } catch (fetchErr: any) {
-          console.warn('[Rekognition 1:1] Failed to fetch reference image from Cloudinary:', fetchErr.message);
-        }
-      } else if (fs.existsSync(path.join(process.cwd(), user.faceImageKey))) {
-        refBytes = fs.readFileSync(path.join(process.cwd(), user.faceImageKey));
-      }
-
-      if (refBytes) {
-        const compRes = await compareFaceImages({
-          sourceBytes: refBytes,
-          targetBytes: imageBuffer,
-          similarityThreshold: DEFAULT_SIMILARITY_THRESHOLD,
-        });
-        if (compRes.success && compRes.isMatch && (compRes.similarity ?? 0) >= DEFAULT_SIMILARITY_THRESHOLD) {
-          faceMatched = true;
-          similarityScore = compRes.similarity!;
-        }
-      }
-    }
-
-    if (!faceMatched) {
+    const bioRes = await verifyBiometricFace(user, imageBuffer);
+    if (!bioRes.matched) {
       return res.status(422).json({
         success: false,
-        code: 'FACE_NOT_MATCHED',
-        similarityScore: Math.round(similarityScore),
+        code: bioRes.errorCode || 'FACE_NOT_MATCHED',
+        similarityScore: bioRes.similarityScore,
         threshold: DEFAULT_SIMILARITY_THRESHOLD,
-        error: 'Facial verification failed: Face does not match the registered profile. Please ensure proper lighting and face the camera directly.',
+        error: bioRes.errorMessage || 'Facial verification failed.',
       });
     }
 
-    // 4. Stream live attendance selfie directly to Cloudinary (Zero local EC2 storage)
+    // Upload verified selfie thumbnail to Cloudinary
     let selfieUrl: string | null = null;
     try {
       const uploadRes = await uploadBufferToCloudinary(imageBuffer, {
@@ -835,41 +880,6 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
       console.warn('[Cloudinary] Attendance selfie upload failed, preserving biometric match log:', cldErr.message);
     }
 
-    // 5. Check Punctuality (Grace period: 15 minutes)
-    let minutesLate = 0;
-    let attendanceStatus = 'PRESENT';
-
-    const parsedRosterId = rosterId ? parseInt(rosterId) : null;
-    let dutyRoster = null;
-    if (parsedRosterId) {
-      dutyRoster = await prisma.gateDutyRoster.findUnique({
-        where: { id: parsedRosterId },
-        include: { gateman: true, activeGateman: true }
-      });
-    }
-
-    // Determine substitute / reliever parameters
-    let isSub = reqIsSubstitute === true || reqIsSubstitute === 'true';
-    let rosteredId = reqRosteredUserId ? parseInt(reqRosteredUserId) : null;
-    let subType = substituteType || null;
-    let subReason = substituteReason || null;
-    let parsedSwapId = swapRequestId ? parseInt(swapRequestId) : null;
-
-    if (dutyRoster) {
-      if (dutyRoster.isSwapped && dutyRoster.activeGatemanUserId === user.id && dutyRoster.gatemanUserId !== user.id) {
-        isSub = true;
-        rosteredId = rosteredId || dutyRoster.gatemanUserId;
-        subType = subType || 'MUTUAL_SWAP';
-        subReason = subReason || `Covering scheduled shift for ${dutyRoster.gateman.fullName}`;
-      } else if (dutyRoster.gatemanUserId !== user.id) {
-        isSub = true;
-        rosteredId = rosteredId || dutyRoster.gatemanUserId;
-        subType = subType || 'EMERGENCY_RELIEVER';
-        subReason = subReason || `Relieving on-site for ${dutyRoster.gateman.fullName}`;
-      }
-    }
-
-    // Use original client punch time if offline sync, else current server time
     let punchTime = new Date();
     if (reqClientRecordedAt) {
       const parsedTime = new Date(reqClientRecordedAt);
@@ -877,41 +887,23 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
         punchTime = parsedTime;
       }
     }
-
-    if (type === 'CHECK_IN' && dutyRoster && dutyRoster.startTime) {
-      // Bug 1.3 fix: build shift start in IST-aware UTC instead of server-local setHours()
-      const punchDateStr = getISTDateString(punchTime);
-      const shiftStartTime = buildISTShiftDateTime(punchDateStr, dutyRoster.startTime);
-
-      const diffMs = punchTime.getTime() - shiftStartTime.getTime();
-      const diffMinutes = Math.floor(diffMs / (60 * 1000));
-
-      if (diffMinutes > 15) {
-        attendanceStatus = 'LATE';
-        minutesLate = diffMinutes;
-      }
-    }
-
-    // 6. Create ShiftAttendance record
-    // Bug 1.2 fix: CHECK_OUT inherits date + rosterId from active CHECK_IN so cross-midnight pairs share one date
-    const recordDate = (type === 'CHECK_OUT' && lastAttendance && lastAttendance.type === 'CHECK_IN')
+    const today = getTodayDateString(punchTime);
+    const recordDate = (type === 'CHECK_OUT' && lastAttendance?.type === 'CHECK_IN')
       ? lastAttendance.date
       : today;
-    const recordRosterId = (type === 'CHECK_OUT' && lastAttendance && lastAttendance.type === 'CHECK_IN' && !parsedRosterId)
-      ? lastAttendance.rosterId
-      : parsedRosterId;
-    const recordShiftName = (type === 'CHECK_OUT' && lastAttendance && lastAttendance.type === 'CHECK_IN')
-      ? (lastAttendance.shiftName || dutyRoster?.shiftName || 'General Shift')
-      : (dutyRoster?.shiftName || 'General Shift');
+
+    const relieverSummary = type === 'CHECK_OUT'
+      ? (reqRelieverDescription?.toString().trim() || `Relieved on-site by ${otherRelievers.map((r) => r.fullName).join(', ')}`)
+      : null;
 
     const attendance = await prisma.shiftAttendance.create({
       data: {
         userId: user.id,
-        rosterId: recordRosterId,
-        gateId: resolvedGateId,
-        stationId: resolvedStationId,
+        rosterId: null,
+        gateId: gateRes.gateId,
+        stationId: gateRes.stationId,
         date: recordDate,
-        shiftName: recordShiftName,
+        shiftName: 'Gate Duty',
         type,
         timestamp: punchTime,
         latitude: userLat,
@@ -921,29 +913,26 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
         accuracyMeters: accuracyMeters ? parseFloat(accuracyMeters) : null,
         isMockedLocation: false,
         isOfflineSync: reqIsOfflineSync === true || reqIsOfflineSync === 'true',
-        clientRecordedAt: reqClientRecordedAt ? new Date(reqClientRecordedAt) : null,
-        similarityScore: Math.round(similarityScore * 10) / 10,
+        clientRecordedAt: reqClientRecordedAt ? punchTime : null,
+        clientPunchId: reqClientPunchId ? String(reqClientPunchId) : null,
+        relieverUserId: otherRelievers[0]?.userId ?? null,
+        relieverDescription: relieverSummary,
+        similarityScore: bioRes.similarityScore,
         livenessPassed: true,
-        status: attendanceStatus,
-        minutesLate,
+        status: 'PRESENT',
+        minutesLate: 0,
         selfieUrl,
-        isSubstitute: isSub,
-        rosteredUserId: rosteredId,
-        substituteType: subType,
-        substituteReason: subReason,
-        swapRequestId: parsedSwapId,
       },
       include: {
         gate: true,
         station: true,
         user: { select: { fullName: true, employeeId: true, designation: true } },
-        rosteredUser: { select: { fullName: true, employeeId: true, designation: true } },
       },
     });
 
     return res.json({
       success: true,
-      message: `${type === 'CHECK_IN' ? 'Check-In' : 'Check-Out'} verified and recorded successfully.${isSub ? ' (Recorded as Reliever Duty)' : ''}${reqIsOfflineSync ? ' (Offline Synced)' : ''}`,
+      message: `${type === 'CHECK_IN' ? 'Check-In' : 'Check-Out'} verified and recorded successfully.`,
       attendance,
     });
   } catch (err: any) {
@@ -953,7 +942,8 @@ router.post('/mark', authenticate, upload.single('image'), async (req: AuthReque
 
 /**
  * POST /api/v1/attendance/sync-offline
- * Synchronizes offline attendance punches recorded at remote LC gate cabins.
+ * Synchronizes queued offline Check-In / Check-Out punches chronologically with strict
+ * face, GPS, geofence (150m), sequence, and reliever verification (zero MANUAL_PENDING fallback).
  */
 router.post('/sync-offline', authenticate, async (req: AuthRequest, res: Response) => {
   try {
@@ -962,8 +952,29 @@ router.post('/sync-offline', authenticate, async (req: AuthRequest, res: Respons
       return res.status(400).json({ error: 'Array of punches is required' });
     }
 
-    const results = [];
-    for (const p of punches) {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user!.id },
+      include: {
+        station: true,
+        assignedGates: { include: { gate: true } },
+      },
+    });
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    // Sort chronologically by clientRecordedAt so CHECK_IN precedes CHECK_OUT accurately
+    const sortedPunches = [...punches].sort((a, b) => {
+      const tA = a?.clientRecordedAt ? new Date(a.clientRecordedAt).getTime() : 0;
+      const tB = b?.clientRecordedAt ? new Date(b.clientRecordedAt).getTime() : 0;
+      return tA - tB;
+    });
+
+    const DUAL_OFFLINE_RELIEVER_GRACE_MS = 2 * 60 * 60 * 1000; // 2 hours
+    const results: any[] = [];
+
+    for (const p of sortedPunches) {
+      const clientPunchId = p?.clientPunchId ? String(p.clientPunchId) : undefined;
       try {
         const {
           type,
@@ -971,130 +982,29 @@ router.post('/sync-offline', authenticate, async (req: AuthRequest, res: Respons
           longitude,
           accuracyMeters,
           isMockedLocation,
-          rosterId,
           gateId,
-          stationId,
-          isSubstitute,
-          rosteredUserId,
-          substituteType,
-          substituteReason,
           clientRecordedAt,
           imageBase64,
+          relieverDescription,
+          relieverUserId,
         } = p;
 
-        if (isMockedLocation === true || isMockedLocation === 'true') {
-          results.push({ success: false, error: 'MOCK_LOCATION_DETECTED', record: p });
-          continue;
-        }
-
-        const userLat = parseFloat(latitude);
-        const userLon = parseFloat(longitude);
-        if (isNaN(userLat) || isNaN(userLon)) {
-          results.push({ success: false, error: 'INVALID_COORDINATES', record: p });
-          continue;
-        }
-
-        const user = await prisma.user.findUnique({
-          where: { id: req.user!.id },
-          include: { station: true, assignedGates: { include: { gate: true } } },
-        });
-
-        if (!user || !user.isFaceEnrolled || !user.faceId) {
-          results.push({ success: false, error: 'USER_NOT_ENROLLED', record: p });
-          continue;
-        }
-
-        let resolvedGateId = gateId ? parseInt(gateId) : null;
-        let resolvedStationId = stationId ? parseInt(stationId) : user.stationId;
-        let targetLat = 25.5941;
-        let targetLon = 85.1376;
-        let allowedRadius = 150;
-
-        if (resolvedGateId) {
-          if (!(await hasAttendanceGateScope(req.user!, resolvedGateId))) {
-            results.push({ success: false, error: 'FORBIDDEN_JURISDICTION', record: p });
-            continue;
-          }
-          const gate = await prisma.lCGate.findUnique({ where: { id: resolvedGateId } });
-          if (!gate) {
-            results.push({ success: false, error: 'GATE_NOT_FOUND', record: p });
-            continue;
-          }
-          if (gate.latitude && gate.longitude) {
-            targetLat = gate.latitude;
-            targetLon = gate.longitude;
-          }
-          resolvedStationId = gate.stationId || resolvedStationId;
-        } else {
-          if (stationId && resolvedStationId && !(await hasAttendanceStationScope(req.user!, user.stationId, resolvedStationId))) {
-            results.push({ success: false, error: 'FORBIDDEN_JURISDICTION', record: p });
-            continue;
-          }
-          if (user.assignedGates.length > 0 && user.assignedGates[0].gate) {
-            const gate = user.assignedGates[0].gate;
-            resolvedGateId = gate.id;
-            if (gate.latitude && gate.longitude) {
-              targetLat = gate.latitude;
-              targetLon = gate.longitude;
-            }
-            resolvedStationId = gate.stationId || resolvedStationId;
-          } else if (user.station && user.station.latitude && user.station.longitude) {
-            targetLat = user.station.latitude;
-            targetLon = user.station.longitude;
-            allowedRadius = 400; // Restkeeper station scope
-          }
-        }
-        if (!resolvedStationId) {
-          results.push({ success: false, error: 'STATION_REQUIRED', record: p });
-          continue;
-        }
-
-        const distanceMeters = calculateHaversineDistance(userLat, userLon, targetLat, targetLon);
-        const geofencePassed = distanceMeters <= allowedRadius;
-
-        if (!geofencePassed) {
-          results.push({
-            success: false,
-            error: 'GEOFENCE_BREACH',
-            distanceMeters: Math.round(distanceMeters),
-            allowedRadius,
-            record: p,
+        if (clientPunchId) {
+          const existing = await prisma.shiftAttendance.findUnique({
+            where: { clientPunchId },
           });
-          continue;
-        }
-
-        let similarityScore = 0;
-        let faceMatched = false;
-        let selfieUrl: string | null = null;
-        const expectedExternalId = `emp_${user.employeeId}`.replace(/[^a-zA-Z0-9_.\-:]/g, '_');
-
-        if (imageBase64) {
-          const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
-          const imageBuffer = Buffer.from(cleanBase64, 'base64');
-
-          try {
-            const searchRes = await searchFaceInCollection({
-              imageBytes: imageBuffer,
-              faceMatchThreshold: DEFAULT_SIMILARITY_THRESHOLD,
+          if (existing) {
+            results.push({
+              success: true,
+              retryable: false,
+              alreadySynced: true,
+              clientPunchId,
+              attendanceId: existing.id,
+              type: existing.type,
+              date: existing.date,
             });
-            const isMatchedToThisUser =
-              (user.faceId && searchRes.matchedFaceId === user.faceId) ||
-              (searchRes.externalImageId && searchRes.externalImageId === expectedExternalId);
-            if (searchRes.success && isMatchedToThisUser && (searchRes.similarity ?? 0) >= DEFAULT_SIMILARITY_THRESHOLD) {
-              faceMatched = true;
-              similarityScore = searchRes.similarity!;
-            }
-          } catch (_) {}
-
-          try {
-            const uploadRes = await uploadBufferToCloudinary(imageBuffer, {
-              folder: 'lc_platform/attendance_offline',
-              publicIdPrefix: `att_offline_${type.toLowerCase()}_u${user.id}_${user.employeeId}`,
-              tags: ['lc-platform', 'offline-sync', type.toLowerCase()],
-              maxDimension: 800,
-            });
-            selfieUrl = uploadRes.secureUrl;
-          } catch (_) {}
+            continue;
+          }
         }
 
         let punchTime = new Date();
@@ -1102,69 +1012,320 @@ router.post('/sync-offline', authenticate, async (req: AuthRequest, res: Respons
           const parsed = new Date(clientRecordedAt);
           if (!isNaN(parsed.getTime())) punchTime = parsed;
         }
+        const punchDate = getISTDateString(punchTime);
 
-        const parsedRosterId = rosterId ? parseInt(rosterId) : null;
-        let dutyRoster = null;
-        if (parsedRosterId) {
-          dutyRoster = await prisma.gateDutyRoster.findUnique({ where: { id: parsedRosterId } });
+        if (!type || !['CHECK_IN', 'CHECK_OUT'].includes(type)) {
+          results.push({
+            success: false,
+            retryable: false,
+            clientPunchId,
+            error: 'INVALID_TYPE',
+            message: 'Invalid punch type.',
+          });
+          continue;
         }
 
-        let minutesLate = 0;
-        // Bug 1.9 fix: if offline face verification fails or is missing, queue as MANUAL_PENDING for PWI review
-        let attendanceStatus = faceMatched ? 'PRESENT' : 'MANUAL_PENDING';
-        if (type === 'CHECK_IN' && dutyRoster && dutyRoster.startTime) {
-          const punchDateStr = getISTDateString(punchTime);
-          const shiftStartTime = buildISTShiftDateTime(punchDateStr, dutyRoster.startTime);
+        const requestedGateId = gateId ? parseInt(gateId, 10) : null;
+        const gateRes = await resolveStrictGateTarget(user, requestedGateId, req.user!);
+        if (!gateRes.ok) {
+          await logAttendanceException({
+            userId: user.id,
+            gateId: requestedGateId,
+            stationId: user.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: gateRes.code,
+            description: `${user.fullName} offline ${type} rejected: ${gateRes.error}`,
+            clientRecordedAt: punchTime,
+          });
+          results.push({
+            success: false,
+            retryable: false,
+            clientPunchId,
+            error: gateRes.code,
+            message: gateRes.error,
+          });
+          continue;
+        }
 
-          const diffMs = punchTime.getTime() - shiftStartTime.getTime();
-          const diffMinutes = Math.floor(diffMs / (60 * 1000));
-          if (diffMinutes > 15) {
-            if (faceMatched) attendanceStatus = 'LATE';
-            minutesLate = diffMinutes;
+        if (isMockedLocation === true || isMockedLocation === 'true') {
+          const msg = 'Mock / Fake GPS location detected on offline punch.';
+          await logAttendanceException({
+            userId: user.id,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: 'MOCK_GPS_DETECTED',
+            description: `${user.fullName} offline ${type} at ${formatGateLabel(gateRes.gate.lcNumber)} rejected: ${msg}`,
+            clientRecordedAt: punchTime,
+          });
+          results.push({ success: false, retryable: false, clientPunchId, error: 'MOCK_GPS_DETECTED', message: msg });
+          continue;
+        }
+
+        const userLat = parseFloat(latitude);
+        const userLon = parseFloat(longitude);
+        if (isNaN(userLat) || isNaN(userLon)) {
+          const msg = 'Invalid GPS coordinates recorded in offline punch.';
+          await logAttendanceException({
+            userId: user.id,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: 'INVALID_COORDINATES',
+            description: `${user.fullName} offline ${type} rejected: ${msg}`,
+            clientRecordedAt: punchTime,
+          });
+          results.push({ success: false, retryable: false, clientPunchId, error: 'INVALID_COORDINATES', message: msg });
+          continue;
+        }
+
+        if (!user.isFaceEnrolled || !user.faceId) {
+          const msg = 'Face biometrics not enrolled on this account.';
+          await logAttendanceException({
+            userId: user.id,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: 'USER_NOT_ENROLLED',
+            description: `${user.fullName} offline ${type} rejected: ${msg}`,
+            clientRecordedAt: punchTime,
+          });
+          results.push({ success: false, retryable: false, clientPunchId, error: 'USER_NOT_ENROLLED', message: msg });
+          continue;
+        }
+
+        const distanceMeters = calculateHaversineDistance(userLat, userLon, gateRes.targetLat, gateRes.targetLon);
+        if (distanceMeters > gateRes.allowedRadius) {
+          const msg = `Geofence breach: ${Math.round(distanceMeters)}m from ${formatGateLabel(gateRes.gate.lcNumber)} (max allowed: ${gateRes.allowedRadius}m).`;
+          await logAttendanceException({
+            userId: user.id,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: 'GEOFENCE_BREACH',
+            description: `${user.fullName} offline ${type} rejected: ${msg}`,
+            distanceMeters: Math.round(distanceMeters),
+            clientRecordedAt: punchTime,
+          });
+          results.push({
+            success: false,
+            retryable: false,
+            clientPunchId,
+            error: 'GEOFENCE_BREACH',
+            message: msg,
+            distanceMeters: Math.round(distanceMeters),
+          });
+          continue;
+        }
+
+        if (!imageBase64) {
+          const msg = 'Missing live camera photo in offline punch.';
+          await logAttendanceException({
+            userId: user.id,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: 'FACE_IMAGE_MISSING',
+            description: `${user.fullName} offline ${type} rejected: ${msg}`,
+            clientRecordedAt: punchTime,
+          });
+          results.push({ success: false, retryable: false, clientPunchId, error: 'FACE_IMAGE_MISSING', message: msg });
+          continue;
+        }
+
+        const cleanBase64 = String(imageBase64).replace(/^data:image\/\w+;base64,/, '');
+        const imageBuffer = Buffer.from(cleanBase64, 'base64');
+
+        // Run strict biometric verification (1:N + 1:1)
+        const bioRes = await verifyBiometricFace(user, imageBuffer);
+        if (!bioRes.matched) {
+          const errCode = bioRes.errorCode || 'FACE_NOT_MATCHED';
+          const msg = bioRes.errorMessage || 'Face verification failed against registered biometrics.';
+          await logAttendanceException({
+            userId: user.id,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: errCode,
+            description: `${user.fullName} offline ${type} at ${formatGateLabel(gateRes.gate.lcNumber)} rejected: ${msg}`,
+            distanceMeters: Math.round(distanceMeters),
+            clientRecordedAt: punchTime,
+          });
+          results.push({
+            success: false,
+            retryable: false,
+            clientPunchId,
+            error: errCode,
+            message: msg,
+          });
+          continue;
+        }
+
+        // Sequence verification up to punchTime
+        const priorPunch = await prisma.shiftAttendance.findFirst({
+          where: {
+            userId: user.id,
+            status: { not: 'REJECTED' },
+            timestamp: { lte: punchTime },
+          },
+          orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+        });
+
+        if (type === 'CHECK_IN' && priorPunch && priorPunch.type === 'CHECK_IN') {
+          const msg = 'You were already checked in without an open Check-Out before this punch.';
+          await logAttendanceException({
+            userId: user.id,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: 'ACTIVE_DUTY_UNCLOSED',
+            description: `${user.fullName} offline CHECK_IN rejected: ${msg}`,
+            clientRecordedAt: punchTime,
+          });
+          results.push({ success: false, retryable: false, clientPunchId, error: 'ACTIVE_DUTY_UNCLOSED', message: msg });
+          continue;
+        }
+
+        if (type === 'CHECK_OUT' && (!priorPunch || priorPunch.type !== 'CHECK_IN')) {
+          const msg = 'No active Check-In found to pair with this Check-Out.';
+          await logAttendanceException({
+            userId: user.id,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            exceptionType: 'OFFLINE_SYNC_REJECTED',
+            punchType: type,
+            reasonCode: 'NO_ACTIVE_CHECKIN',
+            description: `${user.fullName} offline CHECK_OUT rejected: ${msg}`,
+            clientRecordedAt: punchTime,
+          });
+          results.push({ success: false, retryable: false, clientPunchId, error: 'NO_ACTIVE_CHECKIN', message: msg });
+          continue;
+        }
+
+        // Reliever Handover Verification on Offline CHECK_OUT
+        let matchedRelieverUserId: number | null = relieverUserId ? parseInt(relieverUserId, 10) : null;
+        let finalRelieverDesc: string | null = relieverDescription ? String(relieverDescription).trim() : null;
+
+        if (type === 'CHECK_OUT') {
+          const onDutyAtPunchTime = await getCurrentlyOnDutyAtGate(gateRes.gateId, punchTime);
+          const otherRelievers = onDutyAtPunchTime.filter((g) => g.userId !== user.id);
+
+          if (otherRelievers.length === 0) {
+            const ageMs = Date.now() - punchTime.getTime();
+            if (finalRelieverDesc && ageMs >= 0 && ageMs < DUAL_OFFLINE_RELIEVER_GRACE_MS) {
+              // Dual-offline protection: A's face & GPS passed, keep safely in phone queue briefly until B's offline CHECK_IN reaches cloud
+              results.push({
+                success: false,
+                retryable: true,
+                clientPunchId,
+                error: 'WAITING_RELIEVER_SYNC',
+                message: 'Face & GPS verified. Waiting for incoming reliever Check-In to upload before confirming Check-Out.',
+              });
+              continue;
+            }
+
+            const msg = 'No other gateman had checked in at this gate at the time of Check-Out.';
+            await logAttendanceException({
+              userId: user.id,
+              gateId: gateRes.gateId,
+              stationId: gateRes.stationId,
+              exceptionType: 'OFFLINE_SYNC_REJECTED',
+              punchType: type,
+              reasonCode: 'NO_RELIEVER_ON_DUTY',
+              description: `${user.fullName} offline CHECK_OUT at ${formatGateLabel(gateRes.gate.lcNumber)} rejected: ${msg}${finalRelieverDesc ? ` (Note entered: "${finalRelieverDesc}")` : ''}`,
+              distanceMeters: Math.round(distanceMeters),
+              clientRecordedAt: punchTime,
+            });
+            results.push({
+              success: false,
+              retryable: false,
+              clientPunchId,
+              error: 'NO_RELIEVER_ON_DUTY',
+              message: msg,
+            });
+            continue;
+          }
+
+          matchedRelieverUserId = matchedRelieverUserId || otherRelievers[0].userId;
+          if (!finalRelieverDesc) {
+            finalRelieverDesc = `Relieved by ${otherRelievers.map((r) => r.fullName).join(', ')}`;
           }
         }
 
-        const punchDate = getISTDateString(punchTime);
+        let selfieUrl: string | null = null;
+        try {
+          const uploadRes = await uploadBufferToCloudinary(imageBuffer, {
+            folder: 'lc_platform/attendance_offline',
+            publicIdPrefix: `att_offline_${type.toLowerCase()}_u${user.id}_${user.employeeId}`,
+            tags: ['lc-platform', 'offline-sync', type.toLowerCase()],
+            maxDimension: 800,
+          });
+          selfieUrl = uploadRes.secureUrl;
+        } catch (_) {}
+
+        const recordDate = (type === 'CHECK_OUT' && priorPunch?.type === 'CHECK_IN')
+          ? priorPunch.date
+          : punchDate;
 
         const attendance = await prisma.shiftAttendance.create({
           data: {
             userId: user.id,
-            rosterId: parsedRosterId,
-            gateId: resolvedGateId,
-            stationId: resolvedStationId || 1,
-            date: punchDate,
-            shiftName: dutyRoster?.shiftName || 'General Shift',
+            rosterId: null,
+            gateId: gateRes.gateId,
+            stationId: gateRes.stationId,
+            date: recordDate,
+            shiftName: 'Gate Duty',
             type,
             timestamp: punchTime,
             latitude: userLat,
             longitude: userLon,
             distanceMeters: Math.round(distanceMeters * 10) / 10,
-            geofencePassed,
+            geofencePassed: true,
             accuracyMeters: accuracyMeters ? parseFloat(accuracyMeters) : null,
             isMockedLocation: false,
             isOfflineSync: true,
             clientRecordedAt: punchTime,
-            similarityScore: Math.round(similarityScore * 10) / 10,
+            clientPunchId: clientPunchId || null,
+            relieverUserId: matchedRelieverUserId,
+            relieverDescription: finalRelieverDesc,
+            similarityScore: bioRes.similarityScore,
             livenessPassed: true,
-            status: attendanceStatus,
-            minutesLate,
+            status: 'PRESENT',
+            minutesLate: 0,
             selfieUrl,
-            isSubstitute: isSubstitute === true || isSubstitute === 'true',
-            rosteredUserId: rosteredUserId ? parseInt(rosteredUserId) : null,
-            substituteType,
-            substituteReason,
           },
         });
 
-        results.push({ success: true, attendanceId: attendance.id, type, date: punchDate });
+        results.push({
+          success: true,
+          retryable: false,
+          clientPunchId,
+          attendanceId: attendance.id,
+          type,
+          date: recordDate,
+        });
       } catch (innerErr: any) {
-        results.push({ success: false, error: innerErr.message });
+        results.push({
+          success: false,
+          retryable: true,
+          clientPunchId,
+          error: 'SERVER_RETRY',
+          message: innerErr.message || 'Temporary server error during offline sync',
+        });
       }
     }
 
     return res.json({
       success: true,
-      message: `Synchronized ${results.filter(r => r.success).length} of ${punches.length} offline punches.`,
+      message: `Synchronized ${results.filter((r) => r.success).length} of ${sortedPunches.length} offline punches.`,
       results,
     });
   } catch (err: any) {
@@ -1173,227 +1334,107 @@ router.post('/sync-offline', authenticate, async (req: AuthRequest, res: Respons
 });
 
 // =========================================================================
-// 4. REMOTE GATE MANUAL ATTENDANCE FALLBACK
+// 4. SUPERVISOR EMERGENCY RELEASE & LIVE GATE MATRIX (ROSTER-FREE)
 // =========================================================================
 
 /**
- * POST /api/v1/attendance/manual-fallback
- * Submits a manual attendance request when face matching fails after 3 attempts or during low-light/network drops.
+ * POST /api/v1/attendance/supervisor-force-checkout
+ * Allows PWI / CPWI / Admin to force-close a stuck ON_DUTY session if a gateman's phone dies/breaks.
  */
-router.post('/manual-fallback', authenticate, upload.single('image'), async (req: AuthRequest, res: Response) => {
+router.post('/supervisor-force-checkout', authenticate, async (req: AuthRequest, res: Response) => {
   try {
-    const { type, latitude, longitude, gateId, stationId, fallbackReason } = req.body;
-
-    if (!type || !['CHECK_IN', 'CHECK_OUT'].includes(type)) {
-      return res.status(400).json({ error: 'Type must be CHECK_IN or CHECK_OUT' });
-    }
-
-    if (!fallbackReason || fallbackReason.trim().length < 5) {
-      return res.status(400).json({ error: 'A valid reason for manual attendance request is required' });
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { id: req.user!.id },
-      include: { station: true },
-    });
-
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-
-    if (!user.isFaceEnrolled) {
-      return res.status(400).json({
-        error: 'Face registration required before using manual fallback. Please register your face first.',
+    if (!isPwiOrCpwi(req.user)) {
+      return res.status(403).json({
+        error: 'Forbidden: Only PWI / CPWI / Admin supervisors can end duty on behalf of staff.',
       });
     }
 
-    const today = getTodayDateString();
-    const userLat = parseFloat(latitude) || 25.5941;
-    const userLon = parseFloat(longitude) || 85.1376;
-    const resolvedGateId = gateId ? parseInt(gateId) : null;
-    let resolvedStationId = stationId ? parseInt(stationId) : user.stationId;
+    const { userId: targetUserIdRaw, gateId: gateIdRaw, reason } = req.body;
+    const targetUserId = targetUserIdRaw ? parseInt(targetUserIdRaw, 10) : null;
+    const gateId = gateIdRaw ? parseInt(gateIdRaw, 10) : null;
 
-    if (resolvedGateId) {
-      if (!(await hasAttendanceGateScope(req.user!, resolvedGateId))) {
-        return res.status(403).json({ error: 'Forbidden: You are not authorized for this LC Gate.' });
-      }
-      const gate = await prisma.lCGate.findUnique({ where: { id: resolvedGateId }, select: { stationId: true } });
-      if (!gate) return res.status(404).json({ error: 'LC Gate not found' });
-      if (gate.stationId) resolvedStationId = gate.stationId;
-    } else if (stationId && resolvedStationId) {
-      if (!(await hasAttendanceStationScope(req.user!, user.stationId, resolvedStationId))) {
-        return res.status(403).json({ error: 'Forbidden: Target station is outside your jurisdiction.' });
-      }
+    if (!targetUserId) {
+      return res.status(400).json({ error: 'Target userId is required.' });
     }
-    if (!resolvedStationId) {
-      return res.status(400).json({ error: 'Station assignment is required for manual attendance.' });
+    if (!reason || String(reason).trim().length < 5) {
+      return res.status(400).json({ error: 'A detailed reason (at least 5 characters) is required for Emergency End Duty.' });
     }
 
-    let selfieUrl: string | null = null;
-    if (req.file && req.file.buffer) {
-      try {
-        const uploadRes = await uploadBufferToCloudinary(req.file.buffer, {
-          folder: 'lc_platform/manual_fallback',
-          publicIdPrefix: `fallback_${type.toLowerCase()}_u${user.id}`,
-          tags: ['lc-platform', 'manual-fallback'],
-          maxDimension: 800,
-        });
-        selfieUrl = uploadRes.secureUrl;
-      } catch (cldErr: any) {
-        console.warn('[Cloudinary] Manual fallback photo upload failed:', cldErr.message);
-      }
+    const lastAttendance = await prisma.shiftAttendance.findFirst({
+      where: { userId: targetUserId, status: { not: 'REJECTED' } },
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      include: {
+        gate: true,
+        user: { select: { id: true, fullName: true, employeeId: true } },
+      },
+    });
+
+    if (!lastAttendance || lastAttendance.type !== 'CHECK_IN') {
+      return res.status(400).json({ error: 'Selected gateman does not have an active ON_DUTY session to close.' });
     }
 
-    const attendance = await prisma.shiftAttendance.create({
+    const effectiveGateId = gateId || lastAttendance.gateId;
+    if (effectiveGateId && !isDeveloperUser(req.user)) {
+      if (!(await ensureGateAccess(req, res, effectiveGateId))) return;
+    }
+
+    const cleanReason = String(reason).trim();
+    const gate = effectiveGateId
+      ? await prisma.lCGate.findUnique({ where: { id: effectiveGateId } })
+      : null;
+
+    const forceCheckOut = await prisma.shiftAttendance.create({
       data: {
-        userId: user.id,
-        gateId: resolvedGateId,
-        stationId: resolvedStationId,
-        date: today,
-        shiftName: 'Manual Shift Submission',
-        type,
-        latitude: userLat,
-        longitude: userLon,
+        userId: targetUserId,
+        rosterId: null,
+        gateId: effectiveGateId,
+        stationId: gate?.stationId || lastAttendance.stationId,
+        date: lastAttendance.date,
+        shiftName: lastAttendance.shiftName || 'Gate Duty',
+        type: 'CHECK_OUT',
+        timestamp: new Date(),
+        latitude: gate?.latitude ?? lastAttendance.latitude,
+        longitude: gate?.longitude ?? lastAttendance.longitude,
         distanceMeters: 0,
         geofencePassed: true,
-        status: 'MANUAL_PENDING',
-        isManualFallback: true,
-        fallbackReason: fallbackReason.trim(),
-        selfieUrl,
-      },
-    });
-
-    return res.json({
-      success: true,
-      message: 'Manual attendance submitted successfully. Awaiting PWI / CPWI approval.',
-      attendance,
-    });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Manual fallback submission failed' });
-  }
-});
-
-/**
- * GET /api/v1/attendance/pending-manual
- * Lists all manual attendance requests awaiting supervisor review.
- */
-router.get('/pending-manual', authenticate, async (req: AuthRequest, res: Response) => {
-  try {
-    if (!isPwiOrCpwi(req.user)) {
-      return res.status(403).json({
-        error: 'Forbidden: Only PWI / CPWI supervisors can review manual attendance requests.',
-      });
-    }
-    const today = getTodayDateString();
-    const user = await prisma.user.findUnique({
-      where: { id: req.user!.id },
-      include: { station: true },
-    });
-
-    const whereClause: any = {
-      isManualFallback: true,
-      status: 'MANUAL_PENDING',
-      date: today,
-    };
-
-    if (!isDeveloperUser(req.user)) {
-      const gateScopeWhere = await buildUserGateWhereClause(req.user, prisma);
-      whereClause.OR = [
-        { gate: gateScopeWhere },
-        { gateId: null, station: { gates: { some: gateScopeWhere } } },
-      ];
-    }
-
-    const pendingRequests = await prisma.shiftAttendance.findMany({
-      where: whereClause,
-      include: {
-        user: { select: { id: true, fullName: true, employeeId: true, mobile: true, designation: true } },
-        gate: { select: { id: true, lcNumber: true, locationName: true } },
-        station: { select: { id: true, name: true, code: true } },
-      },
-      orderBy: { timestamp: 'desc' },
-    });
-
-    return res.json({
-      success: true,
-      count: pendingRequests.length,
-      requests: pendingRequests,
-    });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to fetch pending manual requests' });
-  }
-});
-
-/**
- * POST /api/v1/attendance/approve-manual/:id
- * Supervisor one-tap approval for remote gate manual fallback.
- */
-router.post('/approve-manual/:id', authenticate, async (req: AuthRequest, res: Response) => {
-  try {
-    if (!isPwiOrCpwi(req.user)) {
-      return res.status(403).json({
-        error: 'Forbidden: Only PWI / CPWI supervisors can approve or reject manual attendance requests.',
-      });
-    }
-    const attendanceId = parseInt(req.params.id);
-    const { action, notes } = req.body; // action: 'APPROVE' or 'REJECT'
-
-    // Bug 2.4 fix: strictly validate action instead of defaulting non-'REJECT' to approve
-    if (action !== 'APPROVE' && action !== 'REJECT') {
-      return res.status(400).json({ error: 'Invalid action. Must be APPROVE or REJECT.' });
-    }
-
-    const attendance = await prisma.shiftAttendance.findUnique({
-      where: { id: attendanceId },
-    });
-
-    if (!attendance) {
-      return res.status(404).json({ error: 'Attendance record not found' });
-    }
-
-    if (!isDeveloperUser(req.user)) {
-      if (attendance.gateId) {
-        if (!(await ensureGateAccess(req, res, attendance.gateId))) return;
-      } else {
-        const access = await verifyUserManagementAccess(req.user, attendance.userId, prisma);
-        if (!access.allowed) {
-          return res.status(403).json({ error: access.reason || 'Forbidden: Attendance record is outside your jurisdiction.' });
-        }
-      }
-    }
-
-    if (attendance.status !== 'MANUAL_PENDING') {
-      return res.status(400).json({ error: `Attendance is already ${attendance.status}` });
-    }
-
-    const newStatus = action === 'REJECT' ? 'REJECTED' : 'MANUAL_APPROVED';
-
-    const updated = await prisma.shiftAttendance.update({
-      where: { id: attendanceId },
-      data: {
-        status: newStatus,
+        livenessPassed: false,
+        status: 'FORCE_CLOSED',
+        minutesLate: 0,
         approvedById: req.user!.id,
         approvedAt: new Date(),
+        relieverDescription: `Supervisor Emergency End Duty: ${cleanReason}`,
       },
+    });
+
+    const supervisorUser = await prisma.user.findUnique({
+      where: { id: req.user!.id },
+      select: { fullName: true, employeeId: true },
+    });
+
+    await logAttendanceException({
+      userId: targetUserId,
+      gateId: effectiveGateId,
+      stationId: gate?.stationId || lastAttendance.stationId,
+      exceptionType: 'SUPERVISOR_FORCE_CHECKOUT',
+      punchType: 'CHECK_OUT',
+      reasonCode: 'SUPERVISOR_FORCE_CHECKOUT',
+      description: `Supervisor (${supervisorUser?.fullName || supervisorUser?.employeeId || `User #${req.user!.id}`}) emergency-closed ON_DUTY session for ${lastAttendance.user.fullName} at ${gate ? formatGateLabel(gate.lcNumber) : 'LC Gate'}. Reason: ${cleanReason}`,
+      actorUserId: req.user!.id,
     });
 
     return res.json({
       success: true,
-      message: `Manual attendance request ${action === 'REJECT' ? 'rejected' : 'approved'} successfully.`,
-      attendance: updated,
+      message: `Emergency End Duty completed for ${lastAttendance.user.fullName}.`,
+      attendance: forceCheckOut,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to approve manual attendance' });
+    return res.status(500).json({ error: err.message || 'Failed to complete supervisor emergency checkout' });
   }
 });
-
-// =========================================================================
-// 5. RESTKEEPER LIVE GATE ATTENDANCE MATRIX
-// =========================================================================
 
 /**
  * GET /api/v1/attendance/station-matrix
- * Returns real-time shift attendance status for all LC gates under the supervisor's station.
+ * Roster-free real-time staffing matrix for all LC gates in the supervisor's jurisdiction.
  */
 router.get('/station-matrix', authenticate, async (req: AuthRequest, res: Response) => {
   try {
@@ -1403,10 +1444,9 @@ router.get('/station-matrix', authenticate, async (req: AuthRequest, res: Respon
       include: { station: true, role: true },
     });
 
-    const requestedStationId = req.query.stationId ? parseInt(req.query.stationId as string) : null;
+    const requestedStationId = req.query.stationId ? parseInt(req.query.stationId as string, 10) : null;
     let stationId = requestedStationId || user?.stationId || null;
 
-    // Single source of truth: resolve accessible gates & stations via buildUserGateWhereClause
     const gateScopeWhere = await buildUserGateWhereClause(req.user, prisma);
 
     const accessibleStations = await prisma.station.findMany({
@@ -1415,10 +1455,10 @@ router.get('/station-matrix', authenticate, async (req: AuthRequest, res: Respon
       orderBy: { name: 'asc' },
     });
 
-    if ((!stationId || (!requestedStationId && !accessibleStations.some(s => s.id === stationId))) && accessibleStations.length > 0) {
+    if ((!stationId || (!requestedStationId && !accessibleStations.some((s) => s.id === stationId))) && accessibleStations.length > 0) {
       stationId = accessibleStations[0].id;
     }
-    if (requestedStationId && !accessibleStations.some(s => s.id === requestedStationId) && !isDeveloperUser(req.user)) {
+    if (requestedStationId && !accessibleStations.some((s) => s.id === requestedStationId) && !isDeveloperUser(req.user)) {
       return res.status(403).json({ error: 'Forbidden: Station is outside your hierarchical jurisdiction.' });
     }
 
@@ -1433,60 +1473,54 @@ router.get('/station-matrix', authenticate, async (req: AuthRequest, res: Respon
       });
     }
 
-    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const todayDayOfWeek = getISTDayOfWeek();
-
     const gates = await prisma.lCGate.findMany({
       where: { AND: [{ stationId }, gateScopeWhere] },
       include: {
-        dutyRosters: {
-          where: {
-            OR: [
-              { date: today, isPermanent: false },
-              { dayOfWeek: todayDayOfWeek, isPermanent: true },
-            ],
-          },
-          include: { gateman: { select: { id: true, fullName: true, mobile: true, designation: true } } },
-        },
         shiftAttendances: {
-          where: { date: today },
+          where: { date: today, status: { not: 'REJECTED' } },
           orderBy: { timestamp: 'desc' },
-          include: { user: { select: { fullName: true } } },
+          include: { user: { select: { id: true, fullName: true, employeeId: true } } },
         },
       },
       orderBy: { lcNumber: 'asc' },
     });
 
-    const matrix = gates.map(gate => {
-      // Dynamic Priority: Specific date override today > Permanent master cycle today
-      const specificRoster = gate.dutyRosters.find(r => r.date === today && !r.isPermanent);
-      const permRoster = gate.dutyRosters.find(r => r.dayOfWeek === todayDayOfWeek && r.isPermanent);
-      const todayRoster = specificRoster || permRoster || null;
-      const attendances = gate.shiftAttendances;
-      const checkIn = attendances.find(a => a.type === 'CHECK_IN');
-      const checkOut = attendances.find(a => a.type === 'CHECK_OUT');
+    const matrix = await Promise.all(
+      gates.map(async (gate) => {
+        const onDutyStaff = await getCurrentlyOnDutyAtGate(gate.id);
+        const checkInsToday = gate.shiftAttendances.filter((a) => a.type === 'CHECK_IN');
+        const checkOutsToday = gate.shiftAttendances.filter((a) => a.type === 'CHECK_OUT');
 
-      let currentStatus = 'UNSTAFFED';
-      if (checkOut) {
-        currentStatus = 'COMPLETED';
-      } else if (checkIn) {
-        currentStatus = checkIn.status; // PRESENT, LATE, MANUAL_APPROVED, MANUAL_PENDING
-      }
+        const currentStatus = onDutyStaff.length > 0 ? 'ON_DUTY' : 'UNMANNED';
 
-      return {
-        gateId: gate.id,
-        lcNumber: gate.lcNumber,
-        locationName: gate.locationName,
-        assignedGateman: todayRoster?.gateman ? todayRoster.gateman.fullName : 'Unassigned',
-        shiftName: todayRoster?.shiftName || 'Not Scheduled',
-        shiftTimes: todayRoster ? `${todayRoster.startTime} - ${todayRoster.endTime}` : null,
-        currentStatus,
-        checkInTime: checkIn?.timestamp || null,
-        checkOutTime: checkOut?.timestamp || null,
-        similarityScore: checkIn?.similarityScore || null,
-        isManualFallback: checkIn?.isManualFallback || false,
-      };
-    });
+        return {
+          gateId: gate.id,
+          lcNumber: gate.lcNumber,
+          locationName: gate.locationName,
+          onDutyCount: onDutyStaff.length,
+          onDutyStaff: onDutyStaff.map((s) => ({
+            userId: s.userId,
+            fullName: s.fullName,
+            employeeId: s.employeeId,
+            designation: s.designation,
+            checkInTime: s.checkInTime,
+            elapsedMinutes: Math.max(0, Math.round((Date.now() - new Date(s.checkInTime).getTime()) / 60000)),
+            similarityScore: s.similarityScore,
+            isOfflineSync: s.isOfflineSync,
+          })),
+          assignedGateman:
+            onDutyStaff.length > 0
+              ? onDutyStaff.map((s) => s.fullName).join(', ')
+              : 'No Gateman ON_DUTY',
+          currentStatus,
+          todayCheckInsCount: checkInsToday.length,
+          todayCheckOutsCount: checkOutsToday.length,
+          checkInTime: onDutyStaff[0]?.checkInTime || checkInsToday[0]?.timestamp || null,
+          checkOutTime: checkOutsToday[0]?.timestamp || null,
+          similarityScore: onDutyStaff[0]?.similarityScore || checkInsToday[0]?.similarityScore || null,
+        };
+      })
+    );
 
     return res.json({
       success: true,
