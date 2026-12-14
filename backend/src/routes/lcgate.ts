@@ -51,6 +51,14 @@ function matchesETag(headerValue: string | undefined, expectedEtag: string): boo
   return tags.includes(cleanExpected);
 }
 
+const normalizeGateNormalState = (val: unknown): 'NORMALLY_OPEN' | 'NORMALLY_CLOSED' | undefined => {
+  if (val === undefined || val === null || val === '') return undefined;
+  const s = String(val).trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (s === 'NORMALLY_CLOSED' || s === 'N/C' || s === 'NC' || s === 'CLOSED') return 'NORMALLY_CLOSED';
+  if (s === 'NORMALLY_OPEN' || s === 'N/O' || s === 'NO' || s === 'OPEN') return 'NORMALLY_OPEN';
+  return undefined;
+};
+
 const createGateSchema = z.object({
   name: z.string().nullable().optional(),
   lcNumberDigits: z.string().optional(),
@@ -76,6 +84,10 @@ const createGateSchema = z.object({
     (val) => (val === '' || val === null || val === undefined ? null : Number(val)),
     z.number().nullable().optional()
   ),
+  normalState: z.preprocess(
+    normalizeGateNormalState,
+    z.enum(['NORMALLY_OPEN', 'NORMALLY_CLOSED']).optional()
+  ),
 });
 
 const updateGateSchema = z.object({
@@ -98,6 +110,10 @@ const updateGateSchema = z.object({
   longitude: z.preprocess(
     (val) => (val === '' || val === null || val === undefined ? null : Number(val)),
     z.number().nullable().optional()
+  ),
+  normalState: z.preprocess(
+    normalizeGateNormalState,
+    z.enum(['NORMALLY_OPEN', 'NORMALLY_CLOSED']).optional()
   ),
 });
 
@@ -468,6 +484,7 @@ router.get('/dashboard-summary', authenticate, async (req: any, res, next) => {
         division: gate.division || null,
         latitude: gate.latitude,
         longitude: gate.longitude,
+        normalState: gate.normalState || 'NORMALLY_OPEN',
         powerSource: isSolar ? 'SOLAR' : 'DIRECT',
         status,
         currentStatus: status,
@@ -626,6 +643,7 @@ router.post('/', authenticate, requireModule('cluster'), async (req: any, res, n
           stationId: resolvedStationId,
           latitude: data.latitude,
           longitude: data.longitude,
+          normalState: data.normalState || 'NORMALLY_OPEN',
         },
         include: {
           station: true,
@@ -716,6 +734,7 @@ router.put('/:id', authenticate, requireModule('cluster'), async (req: any, res,
           stationId: resolvedStationId,
           latitude: data.latitude !== undefined ? data.latitude : existing.latitude,
           longitude: data.longitude !== undefined ? data.longitude : existing.longitude,
+          normalState: data.normalState !== undefined ? data.normalState : (existing.normalState || 'NORMALLY_OPEN'),
         },
         include: {
           station: true,
@@ -2150,6 +2169,7 @@ function buildGateTelemetry(gate: any) {
     station: gate.station || null,
     latitude: gate.latitude,
     longitude: gate.longitude,
+    normalState: gate.normalState || 'NORMALLY_OPEN',
     isConfigured: resolved.isConfigured,
     currentStatus: resolved.status,
     status: resolved.status,

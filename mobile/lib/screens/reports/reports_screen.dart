@@ -2699,8 +2699,14 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Opened: $openedAtStr', style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace')),
-              Text('Closed: $closedAtStr', style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace')),
+              Text(
+                '${(rec['normalState']?.toString().toUpperCase() == 'NORMALLY_CLOSED') ? 'Opened' : 'Closed'}: $openedAtStr',
+                style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+              ),
+              Text(
+                '${(rec['normalState']?.toString().toUpperCase() == 'NORMALLY_CLOSED') ? 'Closed' : 'Opened'}: $closedAtStr',
+                style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+              ),
               Text('${rec['durationFormatted'] ?? '-'}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
             ],
           ),

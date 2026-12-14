@@ -248,6 +248,9 @@ function resolveQueryDateRange(query: any): {
 
 function serializeOperationalRecord(ev: any, gateMeta?: any) {
   const g = gateMeta || ev.gate || null;
+  const normalState = ((ev.normalState || g?.normalState || 'NORMALLY_OPEN').toString().toUpperCase() === 'NORMALLY_CLOSED')
+    ? 'NORMALLY_CLOSED'
+    : 'NORMALLY_OPEN';
   const openedDateObj = ev.openedAt ? new Date(ev.openedAt) : null;
   const closedDateObj = ev.closedAt ? new Date(ev.closedAt) : null;
   return {
@@ -261,6 +264,9 @@ function serializeOperationalRecord(ev: any, gateMeta?: any) {
     locationName: g?.locationName || null,
     zone: g?.zone || null,
     division: g?.division || null,
+    normalState,
+    firstLabel: ev.firstLabel || (normalState === 'NORMALLY_CLOSED' ? 'OPEN' : 'CLOSE'),
+    secondLabel: ev.secondLabel || (normalState === 'NORMALLY_CLOSED' ? 'CLOSE' : 'OPEN'),
     scopeGroupName: g ? resolveGateHierarchyLabel(g) : null,
     scopeGroupColor: '#0B3C7A',
     openedAt: openedDateObj ? openedDateObj.toISOString() : new Date().toISOString(),
@@ -394,6 +400,7 @@ async function fetchFilteredOperationalEvents(req: AuthRequest, dbClient: any = 
           name: true,
           zone: true,
           division: true,
+          normalState: true,
           station: { select: { name: true, code: true } },
         }
       }
@@ -403,8 +410,84 @@ async function fetchFilteredOperationalEvents(req: AuthRequest, dbClient: any = 
     }
   });
 
+  // Transform rawEvents per gate according to gate.normalState:
+  // - NORMALLY_OPEN (default): pair consecutive events into CLOSE -> OPEN cycles
+  // - NORMALLY_CLOSED: keep OPEN -> CLOSE cycles as-is
+  const groupedByGateMaster = new Map<string, any[]>();
+  for (const ev of rawEvents) {
+    const key = `${ev.gateId}:${ev.masterId ?? ev.thingName ?? 'default'}`;
+    if (!groupedByGateMaster.has(key)) groupedByGateMaster.set(key, []);
+    groupedByGateMaster.get(key)!.push(ev);
+  }
+
+  const normalizedEvents: any[] = [];
+  for (const group of groupedByGateMaster.values()) {
+    const gState = ((group[0]?.gate?.normalState || 'NORMALLY_OPEN').toString().toUpperCase() === 'NORMALLY_CLOSED')
+      ? 'NORMALLY_CLOSED'
+      : 'NORMALLY_OPEN';
+    if (gState === 'NORMALLY_CLOSED') {
+      for (const ev of group) {
+        normalizedEvents.push({
+          ...ev,
+          normalState: 'NORMALLY_CLOSED',
+          firstLabel: 'OPEN',
+          secondLabel: 'CLOSE',
+        });
+      }
+      continue;
+    }
+
+    const asc = [...group].sort((a, b) => new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime());
+    for (let i = 0; i < asc.length - 1; i++) {
+      const closeEv = asc[i];
+      const nextOpenEv = asc[i + 1];
+      if (!closeEv.closedAt || !nextOpenEv.openedAt) continue;
+      const closeTime = new Date(closeEv.closedAt);
+      const openTime = new Date(nextOpenEv.openedAt);
+      if (openTime.getTime() < closeTime.getTime()) continue;
+      const durationSeconds = Math.max(0, Math.round((openTime.getTime() - closeTime.getTime()) / 1000));
+      normalizedEvents.push({
+        ...closeEv,
+        openedAt: closeTime,
+        closedAt: openTime,
+        durationSeconds,
+        status: 'CLOSED',
+        normalState: 'NORMALLY_OPEN',
+        firstLabel: 'CLOSE',
+        secondLabel: 'OPEN',
+      });
+    }
+    if (asc.length > 0) {
+      const lastEv = asc[asc.length - 1];
+      if (lastEv.closedAt) {
+        const closeTime = new Date(lastEv.closedAt);
+        const elapsed = Math.max(0, Math.round((Date.now() - closeTime.getTime()) / 1000));
+        normalizedEvents.push({
+          ...lastEv,
+          openedAt: closeTime,
+          closedAt: null,
+          durationSeconds: elapsed,
+          status: 'OPEN',
+          normalState: 'NORMALLY_OPEN',
+          firstLabel: 'CLOSE',
+          secondLabel: 'OPEN',
+        });
+      }
+    }
+  }
+
+  if (sortBy === 'durationSeconds') {
+    normalizedEvents.sort((a, b) => sortOrder === 'asc'
+      ? (a.durationSeconds || 0) - (b.durationSeconds || 0)
+      : (b.durationSeconds || 0) - (a.durationSeconds || 0));
+  } else {
+    normalizedEvents.sort((a, b) => sortOrder === 'asc'
+      ? new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime()
+      : new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
+  }
+
   // Filter by Shift and Search query in memory
-  let filteredEvents = rawEvents.filter(ev => {
+  let filteredEvents = normalizedEvents.filter(ev => {
     // Shift filter (IST)
     if (shiftFilter !== 'ALL') {
       const istHour = getISTHour(new Date(ev.openedAt));

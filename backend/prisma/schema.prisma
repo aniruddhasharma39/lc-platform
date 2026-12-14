@@ -189,6 +189,7 @@ model LCGate {
   station          Station?         @relation(fields: [stationId], references: [id], onDelete: SetNull)
   latitude         Float?
   longitude        Float?
+  normalState      String           @default("NORMALLY_OPEN") // "NORMALLY_OPEN" | "NORMALLY_CLOSED"
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
   masters          MasterUnit[]

@@ -3128,6 +3128,11 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
 
                   final cycleStatus = (cycle['status']?.toString().toUpperCase()) ?? (cycle['closedAt'] == null ? 'OPEN' : '—');
                   final isCycleOpen = cycleStatus == 'OPEN' || cycle['closedAt'] == null;
+                  final cycleNormalState = (cycle['normalState'] ?? gate['normalState'] ?? 'NORMALLY_OPEN').toString().toUpperCase();
+                  final firstColLabel = (cycle['firstLabel']?.toString().toUpperCase()) ??
+                      (cycleNormalState == 'NORMALLY_CLOSED' ? 'OPEN' : 'CLOSE');
+                  final secondColLabel = (cycle['secondLabel']?.toString().toUpperCase()) ??
+                      (cycleNormalState == 'NORMALLY_CLOSED' ? 'CLOSE' : 'OPEN');
 
                   DateTime? openedAt;
                   if (cycle['openedAt'] != null) {
@@ -3177,9 +3182,9 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text(
-                                    'CLOSE',
-                                    style: TextStyle(
+                                  Text(
+                                    firstColLabel,
+                                    style: const TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,
                                       color: Color(0xFF64748B),
@@ -3203,9 +3208,9 @@ class _LCGatesScreenState extends State<LCGatesScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text(
-                                    'OPEN',
-                                    style: TextStyle(
+                                  Text(
+                                    secondColLabel,
+                                    style: const TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,
                                       color: Color(0xFF64748B),

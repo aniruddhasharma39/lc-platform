@@ -428,6 +428,9 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
     if (selectedStationCode != null && selectedStationCode.trim().isEmpty) {
       selectedStationCode = null;
     }
+    String selectedNormalState = (gate['normalState'] ?? 'NORMALLY_OPEN').toString().toUpperCase() == 'NORMALLY_CLOSED'
+        ? 'NORMALLY_CLOSED'
+        : 'NORMALLY_OPEN';
     String? selectedStationName = (gate['station']?['name'] ?? gate['stationName'])?.toString();
     if (selectedStationName != null && selectedStationName.trim().isEmpty) {
       selectedStationName = null;
@@ -560,6 +563,22 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                         ),
                       ),
                     ),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedNormalState,
+                    decoration: const InputDecoration(
+                      labelText: 'Gate Type (Normal State)',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'NORMALLY_OPEN', child: Text('Normally Open (N/O)')),
+                      DropdownMenuItem(value: 'NORMALLY_CLOSED', child: Text('Normally Closed (N/C)')),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setModalState(() => selectedNormalState = val);
+                    },
                   ),
                   const SizedBox(height: 12),
                   Container(
@@ -702,6 +721,7 @@ class _GateDetailScreenState extends State<GateDetailScreen> {
                     if (selectedStationCode == null) 'stationId': null,
                     'stationCode': selectedStationCode,
                     'stationName': resolvedStationName,
+                    'normalState': selectedNormalState,
                     'latitude': latVal,
                     'longitude': lngVal,
                   };

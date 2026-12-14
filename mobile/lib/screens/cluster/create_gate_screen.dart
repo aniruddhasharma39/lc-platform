@@ -30,6 +30,7 @@ class _CreateGateScreenState extends State<CreateGateScreen> {
   String? _division;
   String? _stationCode;
   StationReference? _selectedStation;
+  String _normalState = 'NORMALLY_OPEN';
   bool _loadingReference = true;
 
   bool _isLoading = false;
@@ -162,6 +163,7 @@ class _CreateGateScreenState extends State<CreateGateScreen> {
         'division': _division,
       };
       if (_stationCode != null) body['stationCode'] = _stationCode;
+      body['normalState'] = _normalState;
 
       if (lat != null) body['latitude'] = lat;
       if (lng != null) body['longitude'] = lng;
@@ -353,6 +355,35 @@ class _CreateGateScreenState extends State<CreateGateScreen> {
                                 ),
                               ),
                             ),
+                          ),
+                          const SizedBox(height: 16),
+
+                          // 3.5 Gate Type (Normally Open / Normally Closed)
+                          DropdownButtonFormField<String>(
+                            initialValue: _normalState,
+                            decoration: InputDecoration(
+                              labelText: 'Gate Type (Normal State) *',
+                              prefixIcon: const Icon(Icons.swap_vert_circle_outlined),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                              helperText: _normalState == 'NORMALLY_OPEN'
+                                  ? 'Normally Open: closes for train passage, then reopens.'
+                                  : 'Normally Closed: opens for road traffic between trains.',
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: 'NORMALLY_OPEN',
+                                child: Text('Normally Open (N/O)'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'NORMALLY_CLOSED',
+                                child: Text('Normally Closed (N/C)'),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) {
+                                setState(() => _normalState = val);
+                              }
+                            },
                           ),
                           const SizedBox(height: 16),
 

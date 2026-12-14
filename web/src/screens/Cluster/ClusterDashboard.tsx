@@ -645,6 +645,7 @@ function CreateGateForm({ onCancel, onSuccess, zones, divisionsByZone }: any) {
   const [zone, setZone] = useState('');
   const [division, setDivision] = useState('');
   const [selectedStation, setSelectedStation] = useState<any>(null);
+  const [normalState, setNormalState] = useState<'NORMALLY_OPEN' | 'NORMALLY_CLOSED'>('NORMALLY_OPEN');
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
   const [gettingLocation, setGettingLocation] = useState(false);
@@ -702,6 +703,7 @@ function CreateGateForm({ onCancel, onSuccess, zones, divisionsByZone }: any) {
           stationId: selectedStation?.id ? selectedStation.id : undefined,
           stationCode: selectedStation?.code ? selectedStation.code : undefined,
           stationName: selectedStation?.name ? selectedStation.name : undefined,
+          normalState,
           latitude: lat ? parseFloat(lat) : undefined,
           longitude: lng ? parseFloat(lng) : undefined
         })
@@ -782,6 +784,23 @@ function CreateGateForm({ onCancel, onSuccess, zones, divisionsByZone }: any) {
           />
           <small className="text-muted mt-1 block">
             Bind this LC Gate to a Railway Station for organizational reporting &amp; station-level user access. Search by name or code, or add a custom station.
+          </small>
+        </div>
+
+        <div className="form-group">
+          <label>Gate Type (Normal State) *</label>
+          <select
+            className="glass-input"
+            value={normalState}
+            onChange={(e) => setNormalState(e.target.value as 'NORMALLY_OPEN' | 'NORMALLY_CLOSED')}
+          >
+            <option value="NORMALLY_OPEN">Normally Open (N/O)</option>
+            <option value="NORMALLY_CLOSED">Normally Closed (N/C)</option>
+          </select>
+          <small className="text-muted mt-1 block">
+            {normalState === 'NORMALLY_OPEN'
+              ? 'Normally Open: resting state is OPEN; closes for train passage, then reopens.'
+              : 'Normally Closed: resting state is CLOSED; opens for road traffic, then recloses.'}
           </small>
         </div>
         
@@ -1465,6 +1484,9 @@ function UpdateGateForm({ gate, onCancel, onSuccess, zones, divisionsByZone }: a
     division: gate.division,
     zone: gate.zone,
   } : null));
+  const [normalState, setNormalState] = useState<'NORMALLY_OPEN' | 'NORMALLY_CLOSED'>(
+    gate.normalState === 'NORMALLY_CLOSED' ? 'NORMALLY_CLOSED' : 'NORMALLY_OPEN'
+  );
   const [lat, setLat] = useState(gate.latitude !== null && gate.latitude !== undefined ? String(gate.latitude) : '');
   const [lng, setLng] = useState(gate.longitude !== null && gate.longitude !== undefined ? String(gate.longitude) : '');
   const [gettingLocation, setGettingLocation] = useState(false);
@@ -1522,6 +1544,7 @@ function UpdateGateForm({ gate, onCancel, onSuccess, zones, divisionsByZone }: a
           stationId: selectedStation?.id ? selectedStation.id : null,
           stationCode: selectedStation?.code ? selectedStation.code : null,
           stationName: selectedStation?.name ? selectedStation.name : null,
+          normalState,
           latitude: lat ? parseFloat(lat) : null,
           longitude: lng ? parseFloat(lng) : null
         })
@@ -1602,6 +1625,23 @@ function UpdateGateForm({ gate, onCancel, onSuccess, zones, divisionsByZone }: a
           />
           <small className="text-muted mt-1 block">
             Bind this LC Gate to a Railway Station for organizational reporting &amp; station-level user access. Search by name or code, or add a custom station.
+          </small>
+        </div>
+
+        <div className="form-group">
+          <label>Gate Type (Normal State) *</label>
+          <select
+            className="glass-input"
+            value={normalState}
+            onChange={(e) => setNormalState(e.target.value as 'NORMALLY_OPEN' | 'NORMALLY_CLOSED')}
+          >
+            <option value="NORMALLY_OPEN">Normally Open (N/O)</option>
+            <option value="NORMALLY_CLOSED">Normally Closed (N/C)</option>
+          </select>
+          <small className="text-muted mt-1 block">
+            {normalState === 'NORMALLY_OPEN'
+              ? 'Normally Open: resting state is OPEN; closes for train passage, then reopens.'
+              : 'Normally Closed: resting state is CLOSED; opens for road traffic, then recloses.'}
           </small>
         </div>
         
