@@ -2368,9 +2368,9 @@ export default function LCGatesScreen({ user, initialGateId, initialTab }: Props
                                 <th style={{ width: '45px' }}>Cycle #</th>
                                 {isMultiMasterInspect && <th>Master Unit</th>}
                                 <th>Status</th>
-                                <th>{(telemetryData?.normalState === 'NORMALLY_CLOSED' || selectedGate?.normalState === 'NORMALLY_CLOSED') ? 'Gate Opened At' : 'Gate Closed At'}</th>
-                                <th>{(telemetryData?.normalState === 'NORMALLY_CLOSED' || selectedGate?.normalState === 'NORMALLY_CLOSED') ? 'Gate Closed At' : 'Gate Opened At'}</th>
-                                <th>{(telemetryData?.normalState === 'NORMALLY_CLOSED' || selectedGate?.normalState === 'NORMALLY_CLOSED') ? 'Open Duration' : 'Closed Duration'}</th>
+                                <th>{(selectedGate?.normalState === 'NORMALLY_CLOSED' || operationalCycles[0]?.normalState === 'NORMALLY_CLOSED') ? 'Gate Opened At' : 'Gate Closed At'}</th>
+                                <th>{(selectedGate?.normalState === 'NORMALLY_CLOSED' || operationalCycles[0]?.normalState === 'NORMALLY_CLOSED') ? 'Gate Closed At' : 'Gate Opened At'}</th>
+                                <th>{(selectedGate?.normalState === 'NORMALLY_CLOSED' || operationalCycles[0]?.normalState === 'NORMALLY_CLOSED') ? 'Open Duration' : 'Closed Duration'}</th>
                                 <th>Trigger Source</th>
                                 <th>Train / Remarks</th>
                               </tr>
