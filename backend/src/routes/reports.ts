@@ -175,6 +175,7 @@ router.get('/clusters', async (req: AuthRequest, res, next) => {
         locationName: l.gate.locationName,
         zone: l.gate.zone,
         division: l.gate.division,
+        normalState: l.gate.normalState || 'NORMALLY_OPEN',
       }))
     }));
 
@@ -215,6 +216,7 @@ router.get('/gates', async (req: AuthRequest, res, next) => {
         locationName: true,
         zone: true,
         division: true,
+        normalState: true,
         masters: {
           orderBy: { masterSequence: 'asc' },
           select: { id: true, masterSequence: true, serialNumber: true }

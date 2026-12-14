@@ -1201,15 +1201,77 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
 
   // 4. Generate Report Modal (Excel, PDF & CSV)
   void _showGenerateModal() {
-    String selectedCategory = (_reportType == 'attendance' || _reportType == 'attendance_exception')
+    final String selectedCategory = (_reportType == 'attendance' || _reportType == 'attendance_exception')
         ? 'attendance'
         : ((_reportType == 'cycle' || _reportType == 'duration') ? 'duration' : _reportType);
-    if (!_isDeveloper && selectedCategory == 'device_mapping') {
-      selectedCategory = 'count';
-    }
     String selectedAttendanceSub = (_reportType == 'attendance_exception' || _attendanceSubView == 'exception') ? 'exception' : 'muster';
     String selectedFormat = 'xlsx';
     final Set<String> selectedCols = _reportColumns.map((c) => c['key']!).toSet();
+
+    // Collect selected gate details (with normalState) from _clusters
+    final Map<int, Map<String, dynamic>> selectedGateMap = {};
+    for (final c in _clusters) {
+      final gates = (c['gates'] as List?) ?? [];
+      for (final g in gates) {
+        final gid = g['id'];
+        if (gid is int && _selectedGateIds.contains(gid) && !selectedGateMap.containsKey(gid)) {
+          selectedGateMap[gid] = Map<String, dynamic>.from(g as Map);
+        }
+      }
+    }
+    final List<Map<String, dynamic>> selectedGatesList = selectedGateMap.values.toList()
+      ..sort((a, b) => (a['lcNumber'] ?? '').toString().compareTo((b['lcNumber'] ?? '').toString()));
+
+    final bool allSelectedNO = selectedGatesList.isNotEmpty &&
+        selectedGatesList.every((g) => (g['normalState'] ?? 'NORMALLY_OPEN').toString().toUpperCase() != 'NORMALLY_CLOSED');
+    final bool allSelectedNC = selectedGatesList.isNotEmpty &&
+        selectedGatesList.every((g) => (g['normalState'] ?? '').toString().toUpperCase() == 'NORMALLY_CLOSED');
+
+    String reportTitle;
+    String reportDescription;
+    IconData reportIcon;
+    Color reportColor;
+    switch (selectedCategory) {
+      case 'count':
+        reportTitle = 'Operations Count Report (Rollup)';
+        reportDescription = 'Daily and gate-wise summary of gate openings, closings, and total operational cycles.';
+        reportIcon = Icons.format_list_numbered_rounded;
+        reportColor = const Color(0xFF2563EB);
+        break;
+      case 'duration':
+        reportTitle = 'Gate Open / Close Duration Report';
+        reportDescription = 'Analytical cycle duration audit with daily open/closed intervals, averages, and total operational window KPIs.';
+        reportIcon = Icons.timer_outlined;
+        reportColor = const Color(0xFF046A38);
+        break;
+      case 'attendance':
+        reportTitle = selectedAttendanceSub == 'exception'
+            ? 'Staff Attendance Exception Report'
+            : 'Staff Attendance Register';
+        reportDescription = selectedAttendanceSub == 'exception'
+            ? 'Safety deviations, missed check-ins, and attendance compliance exceptions for assigned staff.'
+            : 'Shift-wise staff biometric attendance register, duty hours, and verification status.';
+        reportIcon = Icons.badge_outlined;
+        reportColor = const Color(0xFF0284C7);
+        break;
+      case 'holistic':
+        reportTitle = 'Holistic Executive Summary';
+        reportDescription = 'Zone, division, station, and gate-level fleet hierarchy with consolidated operation counts, durations, and delays.';
+        reportIcon = Icons.account_tree_outlined;
+        reportColor = const Color(0xFF7C3AED);
+        break;
+      case 'device_mapping':
+        reportTitle = 'Gate & IoT Device Hardware Mapping';
+        reportDescription = 'Complete hardware inventory mapping of LC Gates to Master Units, Slave Sensors, SIMs, and power sources.';
+        reportIcon = Icons.developer_board;
+        reportColor = const Color(0xFFD97706);
+        break;
+      default:
+        reportTitle = 'Complete Gate Event Log';
+        reportDescription = 'Timestamped gate cycle log. Normally Open (N/O) gates list Closed Time first then Opened Time; Normally Closed (N/C) gates list Opened Time first then Closed Time.';
+        reportIcon = Icons.table_rows_outlined;
+        reportColor = AppColors.primary;
+    }
 
     showModalBottomSheet(
       context: context,
@@ -1218,83 +1280,6 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
-            Widget buildCategoryCard({
-              required String key,
-              required String title,
-              required String subtitle,
-              required IconData icon,
-              required Color color,
-            }) {
-              final isSelected = selectedCategory == key;
-              return Expanded(
-                child: InkWell(
-                  onTap: () => setModalState(() => selectedCategory = key),
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    height: 72,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: isSelected ? color.withValues(alpha: 0.08) : Colors.white,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: isSelected ? color : Colors.grey.shade300,
-                        width: isSelected ? 2 : 1,
-                      ),
-                      boxShadow: isSelected
-                          ? [
-                              BoxShadow(
-                                color: color.withValues(alpha: 0.12),
-                                blurRadius: 4,
-                                offset: const Offset(0, 2),
-                              )
-                            ]
-                          : null,
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(7),
-                          decoration: BoxDecoration(
-                            color: isSelected ? color.withValues(alpha: 0.18) : color.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Icon(icon, size: 20, color: color),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                title,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12.5,
-                                  color: isSelected ? color : const Color(0xFF1E293B),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                subtitle,
-                                style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (isSelected)
-                          Icon(Icons.check_circle, size: 16, color: color),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }
-
             return Material(
               color: Colors.white,
               borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
@@ -1324,74 +1309,150 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                       child: ListView(
                         padding: const EdgeInsets.all(16),
                         children: [
-                          const Text('SELECT REPORT TYPE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.grey)),
-                          const SizedBox(height: 10),
-                          // Row 1: Count & Duration
-                          Row(
-                            children: [
-                              buildCategoryCard(
-                                key: 'count',
-                                title: 'Count',
-                                subtitle: 'Ops Rollup',
-                                icon: Icons.format_list_numbered_rounded,
-                                color: const Color(0xFF2563EB),
-                              ),
-                              const SizedBox(width: 8),
-                              buildCategoryCard(
-                                key: 'duration',
-                                title: 'Duration',
-                                subtitle: 'Open / Close',
-                                icon: Icons.timer_outlined,
-                                color: const Color(0xFF046A38),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          // Row 2: Attendance & Holistic
-                          Row(
-                            children: [
-                              buildCategoryCard(
-                                key: 'attendance',
-                                title: 'Attendance',
-                                subtitle: 'Register & Alerts',
-                                icon: Icons.badge_outlined,
-                                color: const Color(0xFF0284C7),
-                              ),
-                              const SizedBox(width: 8),
-                              buildCategoryCard(
-                                key: 'holistic',
-                                title: 'Holistic',
-                                subtitle: 'Exec Fleet Tree',
-                                icon: Icons.account_tree_outlined,
-                                color: const Color(0xFF7C3AED),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          // Row 3: Event Log & (Developer Mapping or Spacer)
-                          Row(
-                            children: [
-                              buildCategoryCard(
-                                key: 'complete_log',
-                                title: 'Event Log',
-                                subtitle: 'Raw Events',
-                                icon: Icons.table_rows_outlined,
-                                color: AppColors.primary,
-                              ),
-                              if (_isDeveloper) ...[
-                                const SizedBox(width: 8),
-                                buildCategoryCard(
-                                  key: 'device_mapping',
-                                  title: 'Mapping',
-                                  subtitle: 'IoT Devices',
-                                  icon: Icons.developer_board,
-                                  color: const Color(0xFFD97706),
+                          // Selected Report Summary Card (single-place selection)
+                          Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: reportColor.withValues(alpha: 0.05),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: reportColor.withValues(alpha: 0.25)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(8),
+                                      decoration: BoxDecoration(
+                                        color: reportColor.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Icon(reportIcon, size: 20, color: reportColor),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'SELECTED REPORT',
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w700,
+                                              color: reportColor,
+                                              letterSpacing: 0.5,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            reportTitle,
+                                            style: const TextStyle(
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.bold,
+                                              color: Color(0xFF0F172A),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ] else ...[
-                                const SizedBox(width: 8),
-                                const Spacer(),
+                                const SizedBox(height: 8),
+                                Text(
+                                  reportDescription,
+                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700, height: 1.35),
+                                ),
+                                const Divider(height: 18),
+                                Row(
+                                  children: [
+                                    Icon(Icons.date_range_rounded, size: 15, color: Colors.grey.shade700),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      selectedCategory == 'device_mapping'
+                                          ? 'Snapshot: Current Configuration'
+                                          : 'Date Range: ${_formatDate(_dateRange.start)} to ${_formatDate(_dateRange.end)}',
+                                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5, color: Color(0xFF1E293B)),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: Icon(Icons.fence_rounded, size: 15, color: Colors.grey.shade700),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Gates (${selectedGatesList.isNotEmpty ? selectedGatesList.length : _selectedGateIds.length}):',
+                                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5, color: Color(0xFF1E293B)),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          if (selectedGatesList.isEmpty)
+                                            Text(
+                                              '${_selectedGateIds.length} LC Gate${_selectedGateIds.length == 1 ? "" : "s"} selected',
+                                              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                            )
+                                          else
+                                            Wrap(
+                                              spacing: 6,
+                                              runSpacing: 6,
+                                              children: [
+                                                ...selectedGatesList.take(8).map((g) {
+                                                  final isNC = (g['normalState'] ?? 'NORMALLY_OPEN').toString().toUpperCase() == 'NORMALLY_CLOSED';
+                                                  final typeText = isNC ? 'Normally Closed (N/C)' : 'Normally Open (N/O)';
+                                                  final chipColor = isNC ? const Color(0xFF7C3AED) : const Color(0xFF046A38);
+                                                  return Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.white,
+                                                      borderRadius: BorderRadius.circular(6),
+                                                      border: Border.all(color: chipColor.withValues(alpha: 0.35)),
+                                                    ),
+                                                    child: RichText(
+                                                      text: TextSpan(
+                                                        style: const TextStyle(fontSize: 11.5, color: Color(0xFF0F172A)),
+                                                        children: [
+                                                          TextSpan(
+                                                            text: '${g['lcNumber'] ?? 'Gate'} ',
+                                                            style: const TextStyle(fontWeight: FontWeight.bold),
+                                                          ),
+                                                          TextSpan(
+                                                            text: '· $typeText',
+                                                            style: TextStyle(color: chipColor, fontWeight: FontWeight.w600, fontSize: 11),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  );
+                                                }),
+                                                if (selectedGatesList.length > 8)
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.grey.shade200,
+                                                      borderRadius: BorderRadius.circular(6),
+                                                    ),
+                                                    child: Text(
+                                                      '+${selectedGatesList.length - 8} more',
+                                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ],
-                            ],
+                            ),
                           ),
 
                           // Attendance Sub-Type Selection (Muster vs Exception)
@@ -1519,41 +1580,6 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                           ],
                           const SizedBox(height: 16),
 
-                          // Scope and Range preview card
-                          Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.grey.shade50,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: Colors.grey.shade200),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Range: ${_formatDate(_dateRange.start)} to ${_formatDate(_dateRange.end)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                const SizedBox(height: 4),
-                                Text('Selected: ${_selectedGateIds.length} LC Gate${_selectedGateIds.length == 1 ? "" : "s"}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
-                                Text(
-                                  selectedCategory == 'count'
-                                      ? 'Scope: Gate opening/closing counts & daily summary'
-                                      : selectedCategory == 'duration'
-                                          ? 'Scope: Analytical cycle audit & daily KPIs'
-                                          : selectedCategory == 'attendance'
-                                              ? 'Scope: Staff attendance register & exceptions'
-                                              : selectedCategory == 'holistic'
-                                                  ? 'Scope: Executive hierarchy & gate performance summary'
-                                                  : selectedCategory == 'device_mapping'
-                                                      ? 'Scope: LC Gate & IoT device hardware mapping'
-                                                      : (_records.isNotEmpty
-                                                          ? 'Events in range: ${_records.length}'
-                                                          : 'Scope: Complete gate open/close event log'),
-                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
                           // Format Selection: Exactly one uniform height and proportion for all 3 cards
                           const Text('SELECT DOCUMENT FORMAT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.grey)),
                           const SizedBox(height: 8),
@@ -1672,11 +1698,21 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                             ),
                             ..._reportColumns.map((col) {
                               final k = col['key']!;
+                              String colLabel = col['label']!;
+                              if (!allSelectedNC) {
+                                if (k == 'openedTime') {
+                                  colLabel = allSelectedNO ? 'Closed Time (IST)' : 'Cycle Start (IST)';
+                                } else if (k == 'closedTime') {
+                                  colLabel = allSelectedNO ? 'Opened Time (IST)' : 'Cycle End (IST)';
+                                } else if (k == 'durationFormatted') {
+                                  colLabel = allSelectedNO ? 'Closed Duration' : 'Duration';
+                                }
+                              }
                               final isChecked = selectedCols.contains(k);
                               return CheckboxListTile(
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,
-                                title: Text(col['label']!, style: const TextStyle(fontSize: 13)),
+                                title: Text(colLabel, style: const TextStyle(fontSize: 13)),
                                 value: isChecked,
                                 activeColor: AppColors.primary,
                                 onChanged: (val) {

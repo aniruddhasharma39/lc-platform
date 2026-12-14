@@ -79,7 +79,7 @@ function buildCompleteLogRowMap(
   const openedTimeStr = openedDateObj.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
   const closedTimeStr = ev.closedAt
     ? new Date(ev.closedAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
-    : 'STILL OPEN';
+    : 'In Progress';
 
   return {
     scopeGroup: gate.scopeGroupName,
@@ -128,6 +128,22 @@ function resolveLogos() {
   return { irLogoPath, azadiLogoPath };
 }
 
+function resolveSectionColumns(baseCols: ActiveColumn[], normalState?: string): ActiveColumn[] {
+  const isNC = normalState === 'NORMALLY_CLOSED';
+  return baseCols.map(c => {
+    if (c.key === 'openedTime') {
+      return { ...c, label: isNC ? 'Opened Time (IST)' : 'Closed Time (IST)' };
+    }
+    if (c.key === 'closedTime') {
+      return { ...c, label: isNC ? 'Closed Time (IST)' : 'Opened Time (IST)' };
+    }
+    if (c.key === 'durationFormatted') {
+      return { ...c, label: isNC ? 'Open Duration' : 'Closed Duration' };
+    }
+    return c;
+  });
+}
+
 // Group complete log events gate-wise and date-wise
 interface GateCompleteLogSection {
   gate: {
@@ -137,6 +153,7 @@ interface GateCompleteLogSection {
     name: string | null;
     zone: string | null;
     division: string | null;
+    normalState: 'NORMALLY_OPEN' | 'NORMALLY_CLOSED';
     scopeGroupName: string;
   };
   metrics: {
@@ -170,6 +187,7 @@ function organizeCompleteLogData(data: CompleteLogReportData): GateCompleteLogSe
           name: ev.gate.name,
           zone: ev.gate.zone,
           division: ev.gate.division,
+          normalState: ((ev.gate as any).normalState === 'NORMALLY_CLOSED') ? 'NORMALLY_CLOSED' : 'NORMALLY_OPEN',
           scopeGroupName: resolveGateHierarchyLabel(ev.gate)
         },
         events: []
@@ -374,13 +392,15 @@ export async function exportCompleteLogExcel(
     sheet.getCell(`D${curRow}`).value = sec.metrics.totalDurationFormatted;
     sheet.getCell(`E${curRow}`).value = 'Gate Avg Duration:';
     sheet.getCell(`F${curRow}`).value = sec.metrics.avgDurationFormatted;
-    sheet.getCell(`G${curRow}`).value = 'Extended Delays (>15m):';
-    sheet.getCell(`H${curRow}`).value = sec.metrics.extendedDelaysCount;
+    sheet.getCell(`G${curRow}`).value = 'Gate Type:';
+    sheet.getCell(`H${curRow}`).value = sec.gate.normalState === 'NORMALLY_CLOSED' ? 'Normally Closed (N/C)' : 'Normally Open (N/O)';
     ['A', 'C', 'E', 'G'].forEach(col => {
       sheet.getCell(`${col}${curRow}`).font = { bold: true, size: 9, color: { argb: 'FF475569' } };
     });
     sheet.getRow(curRow).height = 18;
     curRow++;
+
+    const sectionColumns = resolveSectionColumns(activeColumns, sec.gate.normalState);
 
     // Date-wise partitioned operational logs
     for (const dg of sec.dateGroups) {
@@ -396,7 +416,7 @@ export async function exportCompleteLogExcel(
 
       // Table Header Row for this date
       const thRow = sheet.getRow(curRow);
-      thRow.values = activeColumns.map(c => c.label);
+      thRow.values = sectionColumns.map(c => c.label);
       thRow.height = 22;
       thRow.eachCell((cell) => {
         cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -561,9 +581,15 @@ export async function exportCompleteLogPdf(
 
   // Global KPI Badges
   const kpiWidth = (doc.page.width - 72 - 30) / 4;
+  const hasNO = data.events.some(ev => ((ev.gate as any).normalState || 'NORMALLY_OPEN') !== 'NORMALLY_CLOSED');
+  const hasNC = data.events.some(ev => (ev.gate as any).normalState === 'NORMALLY_CLOSED');
+  const durationKpiLabel = (hasNO && hasNC)
+    ? 'TOTAL CYCLE TIME'
+    : (hasNC ? 'TOTAL OPEN TIME' : 'TOTAL CLOSED TIME');
+
   const kpis = [
     { label: 'TOTAL OPERATIONS', val: `${data.metrics.totalOperations}` },
-    { label: 'TOTAL OPEN TIME', val: data.metrics.totalDurationFormatted },
+    { label: durationKpiLabel, val: data.metrics.totalDurationFormatted },
     { label: 'AVERAGE CLEARANCE PACE', val: data.metrics.avgDurationFormatted },
     { label: 'EXTENDED DELAYS (>15m)', val: `${data.metrics.extendedDelaysCount}` },
   ];
@@ -623,10 +649,13 @@ export async function exportCompleteLogPdf(
     yPos += 26;
 
     // Gate Metadata Sub-line
+    const gateTypeLabel = sec.gate.normalState === 'NORMALLY_CLOSED' ? 'Normally Closed (N/C)' : 'Normally Open (N/O)';
     doc.rect(36, yPos, doc.page.width - 72, 18).fill('#F1F5F9');
     doc.fillColor('#475569').fontSize(7.5).font('Helvetica')
-      .text(`Zone: ${sec.gate.zone || '-'}  |  Division: ${sec.gate.division || '-'}  |  Gate Ops: ${sec.metrics.totalOperations}  |  Avg Duration: ${sec.metrics.avgDurationFormatted}  |  Delays: ${sec.metrics.extendedDelaysCount}`, 44, yPos + 5);
+      .text(`Type: ${gateTypeLabel}  |  Zone: ${sec.gate.zone || '-'}  |  Division: ${sec.gate.division || '-'}  |  Gate Ops: ${sec.metrics.totalOperations}  |  Avg Duration: ${sec.metrics.avgDurationFormatted}  |  Delays: ${sec.metrics.extendedDelaysCount}`, 44, yPos + 5);
     yPos += 24;
+
+    const sectionPdfCols = resolveSectionColumns(pdfCols, sec.gate.normalState);
 
     // Date Groups
     for (const dg of sec.dateGroups) {
@@ -646,7 +675,7 @@ export async function exportCompleteLogPdf(
       // Table Header
       doc.rect(36, yPos, doc.page.width - 72, 18).fill(HEADER_BG);
       doc.fillColor('#FFFFFF').fontSize(8).font('Helvetica-Bold');
-      pdfCols.forEach((col, i) => {
+      sectionPdfCols.forEach((col, i) => {
         doc.text(col.label, 36 + i * colWidth + 4, yPos + 5, { width: colWidth - 8, align: 'left', lineBreak: false });
       });
       yPos += 18;
@@ -661,7 +690,7 @@ export async function exportCompleteLogPdf(
           // Redraw Table Header on new page
           doc.rect(36, yPos, doc.page.width - 72, 18).fill(HEADER_BG);
           doc.fillColor('#FFFFFF').fontSize(8).font('Helvetica-Bold');
-          pdfCols.forEach((col, i) => {
+          sectionPdfCols.forEach((col, i) => {
             doc.text(col.label, 36 + i * colWidth + 4, yPos + 5, { width: colWidth - 8, align: 'left', lineBreak: false });
           });
           yPos += 18;
@@ -672,7 +701,7 @@ export async function exportCompleteLogPdf(
         const isEven = eIdx % 2 === 0;
         doc.rect(36, yPos, doc.page.width - 72, 16).fill(isEven ? '#FFFFFF' : ZEBRA_BG);
 
-        pdfCols.forEach((col, i) => {
+        sectionPdfCols.forEach((col, i) => {
           const val = rowMap[col.key] || '-';
           if (col.key === 'status') {
             doc.fillColor(val === 'CLOSED' ? '#166534' : (val === 'EXTENDED_DELAY' ? '#B45309' : '#DC2626'));
@@ -1168,8 +1197,18 @@ export function exportCompleteLogCsv(
   const sections = organizeCompleteLogData(data);
   const rows: string[] = [];
 
+  const hasNO = data.events.some(ev => ((ev.gate as any).normalState || 'NORMALLY_OPEN') !== 'NORMALLY_CLOSED');
+  const hasNC = data.events.some(ev => (ev.gate as any).normalState === 'NORMALLY_CLOSED');
+  const csvCols = (hasNO && hasNC)
+    ? activeColumns.map(c => {
+        if (c.key === 'openedTime') return { ...c, label: 'Cycle Start (IST)' };
+        if (c.key === 'closedTime') return { ...c, label: 'Cycle End (IST)' };
+        return c;
+      })
+    : resolveSectionColumns(activeColumns, hasNC ? 'NORMALLY_CLOSED' : 'NORMALLY_OPEN');
+
   // Header
-  rows.push(activeColumns.map(c => escapeCsv(c.label)).join(','));
+  rows.push(csvCols.map(c => escapeCsv(c.label)).join(','));
 
   for (const sec of sections) {
     for (const dg of sec.dateGroups) {
