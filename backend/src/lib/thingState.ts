@@ -11,11 +11,13 @@ export type BarrierState = 'OPEN' | 'CLOSED' | null;
 export type GateResolvedStatus = 'OPEN' | 'CLOSED' | 'NO_TELEMETRY' | 'UNCONFIGURED';
 export type GateConnectivityStatus = 'ONLINE' | 'PARTIAL' | 'OFFLINE' | 'UNCONFIGURED';
 
+export type SensorSourceType = 'LIMIT_SWITCH' | 'HALL_EFFECT' | 'TILT_SENSOR' | 'STATUS_FALLBACK' | 'NONE';
+
 export interface BarrierSensorComparison {
   authoritativeState: BarrierState;
   limitSwitchState: BarrierState;
   statusState: BarrierState;
-  source: 'LIMIT_SWITCH' | 'STATUS_FALLBACK' | 'NONE';
+  source: SensorSourceType;
   mismatch: boolean;
 }
 
@@ -52,6 +54,41 @@ export function parseLimitSwitchState(payload: any): BarrierState {
   return null;
 }
 
+function parseBooleanOrStateField(val: any): BarrierState {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'boolean') return val ? 'CLOSED' : 'OPEN';
+  if (typeof val === 'number') return val !== 0 ? 'CLOSED' : 'OPEN';
+  const s = String(val).trim().toUpperCase();
+  if (s === 'CLOSED' || s === 'TRUE' || s === '1') return 'CLOSED';
+  if (s === 'OPEN' || s === 'NOT_CLOSED' || s === 'FALSE' || s === '0') return 'OPEN';
+  return null;
+}
+
+/**
+ * Extracts physical barrier state from HallEffect telemetry fields.
+ */
+export function parseHallEffectState(payload: any): BarrierState {
+  if (!payload || typeof payload !== 'object') return null;
+  return (
+    parseBooleanOrStateField(payload.HallEffect ?? payload.hallEffect) ??
+    parseBooleanOrStateField(payload.HallClosed ?? payload.hallClosed)
+  );
+}
+
+/**
+ * Extracts physical barrier state from TiltSensor telemetry fields
+ * (ignoring non-terminal states such as DISCONNECTED / IN_MOTION).
+ */
+export function parseTiltSensorState(payload: any): BarrierState {
+  if (!payload || typeof payload !== 'object') return null;
+  const rawTilt = payload.TiltState ?? payload.tiltState ?? payload.Tilt ?? payload.tilt;
+  if (rawTilt === undefined || rawTilt === null) return null;
+  const s = String(rawTilt).trim().toUpperCase();
+  if (s === 'CLOSED') return 'CLOSED';
+  if (s === 'OPEN' || s === 'NOT_CLOSED') return 'OPEN';
+  return null;
+}
+
 /**
  * Extracts secondary status state from Status/gateStatus/TiltState telemetry fields.
  */
@@ -65,19 +102,13 @@ function parseSecondaryStatusState(payload: any): BarrierState {
     if (s === 'OPEN' || s === 'NOT_CLOSED') return 'OPEN';
   }
 
-  const rawTilt = payload.TiltState ?? payload.tiltState;
-  if (rawTilt !== undefined && rawTilt !== null) {
-    const s = String(rawTilt).trim().toUpperCase();
-    if (s === 'CLOSED') return 'CLOSED';
-    if (s === 'OPEN' || s === 'NOT_CLOSED') return 'OPEN';
-  }
-
-  return null;
+  return parseTiltSensorState(payload);
 }
 
 /**
- * Compares LimitSwitch against Status/TiltState and resolves the authoritative state:
- * Strictly uses LimitSwitch reading only (never falls back to Status/TiltState).
+ * Resolves the authoritative barrier state from an AWS IoT payload:
+ * 1. Respects explicit ActiveSource (LimitSwitch -> HallEffect -> TiltSensor) when provided.
+ * 2. Otherwise falls back in priority order: LimitSwitch -> HallEffect -> TiltSensor -> Status.
  */
 export function resolveBarrierSensorComparison(payload: any): BarrierSensorComparison {
   if (!payload || typeof payload !== 'object') {
@@ -91,8 +122,51 @@ export function resolveBarrierSensorComparison(payload: any): BarrierSensorCompa
   }
 
   const limitSwitchState = parseLimitSwitchState(payload);
+  const hallEffectState = parseHallEffectState(payload);
+  const tiltSensorState = parseTiltSensorState(payload);
   const statusState = parseSecondaryStatusState(payload);
 
+  const rawActiveSource = String(payload.ActiveSource ?? payload.activeSource ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s_-]+/g, '');
+
+  // Honor explicit ActiveSource reported by firmware (e.g. TiltSensor when LimitSwitch/HallEffect are removed on site)
+  if (rawActiveSource === 'TILTSENSOR' || rawActiveSource === 'TILT' || payload.isTilt === true) {
+    const tiltResolved = tiltSensorState ?? statusState;
+    if (tiltResolved !== null) {
+      return {
+        authoritativeState: tiltResolved,
+        limitSwitchState,
+        statusState,
+        source: 'TILT_SENSOR',
+        mismatch: limitSwitchState !== null && limitSwitchState !== tiltResolved,
+      };
+    }
+  } else if (rawActiveSource === 'HALLEFFECT' || rawActiveSource === 'HALL') {
+    const hallResolved = hallEffectState ?? statusState;
+    if (hallResolved !== null) {
+      return {
+        authoritativeState: hallResolved,
+        limitSwitchState,
+        statusState,
+        source: 'HALL_EFFECT',
+        mismatch: limitSwitchState !== null && limitSwitchState !== hallResolved,
+      };
+    }
+  } else if (rawActiveSource === 'LIMITSWITCH' || rawActiveSource === 'LIMIT') {
+    if (limitSwitchState !== null) {
+      return {
+        authoritativeState: limitSwitchState,
+        limitSwitchState,
+        statusState,
+        source: 'LIMIT_SWITCH',
+        mismatch: statusState !== null && statusState !== limitSwitchState,
+      };
+    }
+  }
+
+  // Default priority fallback: LimitSwitch -> HallEffect -> TiltSensor -> Status
   if (limitSwitchState !== null) {
     return {
       authoritativeState: limitSwitchState,
@@ -103,10 +177,40 @@ export function resolveBarrierSensorComparison(payload: any): BarrierSensorCompa
     };
   }
 
+  if (hallEffectState !== null) {
+    return {
+      authoritativeState: hallEffectState,
+      limitSwitchState: null,
+      statusState,
+      source: 'HALL_EFFECT',
+      mismatch: statusState !== null && statusState !== hallEffectState,
+    };
+  }
+
+  if (tiltSensorState !== null) {
+    return {
+      authoritativeState: tiltSensorState,
+      limitSwitchState: null,
+      statusState,
+      source: 'TILT_SENSOR',
+      mismatch: statusState !== null && statusState !== tiltSensorState,
+    };
+  }
+
+  if (statusState !== null) {
+    return {
+      authoritativeState: statusState,
+      limitSwitchState: null,
+      statusState,
+      source: 'STATUS_FALLBACK',
+      mismatch: false,
+    };
+  }
+
   return {
     authoritativeState: null,
     limitSwitchState: null,
-    statusState,
+    statusState: null,
     source: 'NONE',
     mismatch: false,
   };
@@ -456,7 +560,7 @@ export function normalizeTelemetryRecordForDisplay<
 >(record: T): T & {
   resolvedBarrierState: BarrierState;
   limitSwitchState: BarrierState;
-  sensorSource: 'LIMIT_SWITCH' | 'STATUS_FALLBACK' | 'NONE';
+  sensorSource: SensorSourceType;
   sensorMismatch: boolean;
 } {
   const normalizedPayload = normalizeTelemetryPayloadForDisplay(record.payload);
