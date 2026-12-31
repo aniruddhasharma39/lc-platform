@@ -580,10 +580,34 @@ router.get('/:id/telemetry', authenticate, async (req, res, next) => {
     if (!(await ensureDeviceReadAccess(req, res, device))) return;
 
     const reqTab = typeof req.query.tab === 'string' ? req.query.tab.toLowerCase() : 'all';
+    const includeRaw = String(req.query.raw || '').toLowerCase() === 'true';
     const rawLimit = parseInt(req.query.limit as string, 10);
     const limit = !isNaN(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 30;
     const rawOffset = parseInt(req.query.offset as string, 10);
     const offset = !isNaN(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+
+    // Keep only state-transition (triggered) TELEMETRY packets when consecutive packets repeat the same state.
+    // Non-TELEMETRY packets (MANIFEST, HEALTH) are preserved as-is.
+    const filterTriggeredPayloads = (recordsDesc: any[]) => {
+      if (includeRaw) return recordsDesc;
+      const asc = [...recordsDesc].reverse();
+      const keptAsc: any[] = [];
+      let lastTeleState: string | null = null;
+
+      for (const rec of asc) {
+        if (rec.packetType !== 'TELEMETRY') {
+          keptAsc.push(rec);
+          continue;
+        }
+        const state = rec.resolvedBarrierState || normalizeBarrierStateColumn(rec.status) || null;
+        if (!state) continue;
+        if (state !== lastTeleState) {
+          keptAsc.push(rec);
+          lastTeleState = state;
+        }
+      }
+      return keptAsc.reverse();
+    };
 
     const teleBaseWhere: any = {
       OR: [
@@ -653,16 +677,19 @@ router.get('/:id/telemetry', authenticate, async (req, res, next) => {
     let tabTotal = 0;
 
     if (reqTab === 'telemetry') {
-      tabTotal = totalGenuineTeleCount;
+      const scanTake = includeRaw ? limit : Math.min(Math.max((offset + limit) * 20, 500), 2000);
       const rows = await prisma.deviceTelemetry.findMany({
         where: genuineTeleWhere,
         orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
-        skip: offset,
-        take: limit,
+        skip: includeRaw ? offset : 0,
+        take: scanTake,
       }).catch(() => []);
-      pagedPayloads = rows
+      const normalized = rows
         .filter(isGenuineTelemetryPacket)
         .map((t: any) => normalizeTelemetryRecordForDisplay({ ...t, packetType: 'TELEMETRY' as const }));
+      const triggered = filterTriggeredPayloads(normalized);
+      tabTotal = includeRaw ? totalGenuineTeleCount : triggered.length;
+      pagedPayloads = includeRaw ? triggered : triggered.slice(offset, offset + limit);
     } else if (reqTab === 'manifest') {
       tabTotal = totalManifestCount;
       const rows = await prisma.deviceTelemetry.findMany({
@@ -682,14 +709,14 @@ router.get('/:id/telemetry', authenticate, async (req, res, next) => {
       }).catch(() => []);
       pagedPayloads = rows.map((h: any) => normalizeTelemetryRecordForDisplay(mapHealthRow(h)));
     } else {
-      // 'all' — merge telemetry + health checks up to (offset + limit) and slice exact window
-      tabTotal = totalTeleAnyCount + totalHealthCount;
+      // 'all' — merge triggered telemetry + manifest/health checks and slice exact window
       const windowSize = offset + limit;
+      const teleScanTake = includeRaw ? windowSize : Math.min(Math.max(windowSize * 20, 500), 2000);
       const [teleRows, healthRows] = await Promise.all([
         prisma.deviceTelemetry.findMany({
           where: teleBaseWhere,
           orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
-          take: windowSize,
+          take: teleScanTake,
         }).catch(() => []),
         prisma.deviceHealthCheck.findMany({
           where: healthBaseWhere,
@@ -719,7 +746,9 @@ router.get('/:id/telemetry', authenticate, async (req, res, next) => {
         if (timeDiff !== 0) return timeDiff;
         return (Number(b.id) || 0) - (Number(a.id) || 0);
       });
-      pagedPayloads = merged.slice(offset, offset + limit);
+      const triggered = filterTriggeredPayloads(merged);
+      tabTotal = includeRaw ? (totalTeleAnyCount + totalHealthCount) : triggered.length;
+      pagedPayloads = triggered.slice(offset, offset + limit);
     }
 
     let resolvedLatestTele = latestTeleRow && isGenuineTelemetryPacket(latestTeleRow) ? latestTeleRow : null;
