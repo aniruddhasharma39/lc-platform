@@ -237,48 +237,17 @@ export async function getGateTelemetryPayload(gateId: number) {
   // Build operational cycles according to gate.normalState:
   // - NORMALLY_OPEN (default): CLOSE -> OPEN pairs (first=CLOSE, second=OPEN, duration=closed time)
   // - NORMALLY_CLOSED: OPEN -> CLOSE cycles (first=OPEN, second=CLOSE, duration=open time)
-  // For LC-40 (whose hardware is currently inactive), mirror LC-30's operational logs with a +5m (±30s) offset.
   const normalState: 'NORMALLY_OPEN' | 'NORMALLY_CLOSED' =
     ((gate as any).normalState || 'NORMALLY_OPEN').toString().toUpperCase() === 'NORMALLY_CLOSED'
       ? 'NORMALLY_CLOSED'
       : 'NORMALLY_OPEN';
-  const isLc40 = (gate.lcNumber || '').trim().toUpperCase() === 'LC-40';
-  let cycleSourceEvents = rawEvents;
-  let cycleOffsetMs = 0;
-
-  // Deterministic ±30s jitter keyed by event id & kind so timestamps/durations vary naturally yet stay stable across refreshes
-  const getLc40JitterMs = (eventId: number, salt: number): number => {
-    const h = Math.abs(((eventId * 1103515245 + salt * 2654435761) | 0)) % 61; // 0..60
-    return (h - 30) * 1000; // -30s..+30s
-  };
-
-  if (isLc40) {
-    const lc30Gate = await prisma.lCGate.findFirst({
-      where: { lcNumber: 'LC-30' },
-      select: { id: true },
-    }).catch(() => null);
-    if (lc30Gate) {
-      const lc30Events = await prisma.lCGateEvent.findMany({
-        where: { gateId: lc30Gate.id },
-        orderBy: { openedAt: 'desc' },
-        take: 150,
-      }).catch(() => []);
-      if (lc30Events.length > 0) {
-        cycleSourceEvents = lc30Events;
-        cycleOffsetMs = 5 * 60 * 1000;
-      }
-    }
-  }
 
   const eventsByMaster = new Map<string, any[]>();
-  for (const ev of cycleSourceEvents) {
+  for (const ev of rawEvents) {
     const key = ev.masterId ? `m:${ev.masterId}` : (ev.thingName ? `t:${ev.thingName}` : 'default');
     if (!eventsByMaster.has(key)) eventsByMaster.set(key, []);
     eventsByMaster.get(key)!.push(ev);
   }
-
-  const lc40MasterId = gate.masters[0]?.id || null;
-  const lc40MasterSerial = gate.masters[0]?.serialNumber || 'LC-40-01';
 
   const operationalCycles: any[] = [];
   for (const group of eventsByMaster.values()) {
@@ -288,18 +257,16 @@ export async function getGateTelemetryPayload(gateId: number) {
       // N/C: Each event is OPEN -> CLOSE (getting opened is the event from resting CLOSED state)
       for (const ev of asc) {
         if (!ev.openedAt) continue;
-        const openJitter = isLc40 ? getLc40JitterMs(ev.id, 1) : 0;
-        const openTime = new Date(new Date(ev.openedAt).getTime() + cycleOffsetMs + openJitter);
-        if (isLc40 && openTime.getTime() > nowMs) continue;
+        const openTime = new Date(ev.openedAt);
 
         if (!ev.closedAt) {
           const elapsed = Math.max(0, Math.round((nowMs - openTime.getTime()) / 1000));
           operationalCycles.push({
             id: ev.id,
             gateId: gate.id,
-            masterId: isLc40 ? lc40MasterId : (ev.masterId || null),
-            masterSerial: isLc40 ? lc40MasterSerial : (ev.masterSerial || null),
-            thingName: isLc40 ? 'LC-40' : (ev.thingName || null),
+            masterId: ev.masterId || null,
+            masterSerial: ev.masterSerial || null,
+            thingName: ev.thingName || null,
             normalState: 'NORMALLY_CLOSED',
             firstLabel: 'OPEN',
             secondLabel: 'CLOSE',
@@ -317,42 +284,16 @@ export async function getGateTelemetryPayload(gateId: number) {
           continue;
         }
 
-        const closeJitter = isLc40 ? getLc40JitterMs(ev.id, 2) : 0;
-        const closeTime = new Date(new Date(ev.closedAt).getTime() + cycleOffsetMs + closeJitter);
+        const closeTime = new Date(ev.closedAt);
         if (closeTime.getTime() < openTime.getTime()) continue;
-
-        if (isLc40 && closeTime.getTime() > nowMs) {
-          const elapsed = Math.max(0, Math.round((nowMs - openTime.getTime()) / 1000));
-          operationalCycles.push({
-            id: ev.id,
-            gateId: gate.id,
-            masterId: lc40MasterId,
-            masterSerial: lc40MasterSerial,
-            thingName: 'LC-40',
-            normalState: 'NORMALLY_CLOSED',
-            firstLabel: 'OPEN',
-            secondLabel: 'CLOSE',
-            openedAt: openTime.toISOString(),
-            closedAt: null,
-            durationSeconds: elapsed,
-            formattedDuration: formatDurationHuman(elapsed),
-            status: 'OPEN',
-            openedBy: ev.openedBy,
-            closedBy: null,
-            trainNumber: ev.trainNumber,
-            remarks: ev.remarks,
-            createdAt: openTime.toISOString(),
-          });
-          continue;
-        }
 
         const duration = Math.max(0, Math.round((closeTime.getTime() - openTime.getTime()) / 1000));
         operationalCycles.push({
           id: ev.id,
           gateId: gate.id,
-          masterId: isLc40 ? lc40MasterId : (ev.masterId || null),
-          masterSerial: isLc40 ? lc40MasterSerial : (ev.masterSerial || null),
-          thingName: isLc40 ? 'LC-40' : (ev.thingName || null),
+          masterId: ev.masterId || null,
+          masterSerial: ev.masterSerial || null,
+          thingName: ev.thingName || null,
           normalState: 'NORMALLY_CLOSED',
           firstLabel: 'OPEN',
           secondLabel: 'CLOSE',
@@ -377,48 +318,17 @@ export async function getGateTelemetryPayload(gateId: number) {
       const nextOpenEv = asc[i + 1];
       if (!closeEv.closedAt || !nextOpenEv.openedAt) continue;
 
-      const closeJitter = isLc40 ? getLc40JitterMs(closeEv.id, 1) : 0;
-      const openJitter = isLc40 ? getLc40JitterMs(nextOpenEv.id, 2) : 0;
-      const closeTime = new Date(new Date(closeEv.closedAt).getTime() + cycleOffsetMs + closeJitter);
-      const openTime = new Date(new Date(nextOpenEv.openedAt).getTime() + cycleOffsetMs + openJitter);
+      const closeTime = new Date(closeEv.closedAt);
+      const openTime = new Date(nextOpenEv.openedAt);
       if (openTime.getTime() < closeTime.getTime()) continue;
-      // Never emit future-dated LC-40 records before closeTime has elapsed
-      if (isLc40 && closeTime.getTime() > nowMs) continue;
-
-      // If LC-40 has closed (closeTime <= nowMs) but its shifted reopen (openTime) is still in the future,
-      // emit it as an active "In Progress" record until openTime arrives.
-      if (isLc40 && openTime.getTime() > nowMs) {
-        const elapsed = Math.max(0, Math.round((nowMs - closeTime.getTime()) / 1000));
-        operationalCycles.push({
-          id: closeEv.id,
-          gateId: gate.id,
-          masterId: lc40MasterId,
-          masterSerial: lc40MasterSerial,
-          thingName: 'LC-40',
-          normalState: 'NORMALLY_OPEN',
-          firstLabel: 'CLOSE',
-          secondLabel: 'OPEN',
-          openedAt: closeTime.toISOString(),
-          closedAt: null,
-          durationSeconds: elapsed,
-          formattedDuration: formatDurationHuman(elapsed),
-          status: 'OPEN',
-          openedBy: closeEv.closedBy || closeEv.openedBy,
-          closedBy: null,
-          trainNumber: closeEv.trainNumber || nextOpenEv.trainNumber,
-          remarks: closeEv.remarks,
-          createdAt: closeTime.toISOString(),
-        });
-        continue;
-      }
 
       const duration = Math.max(0, Math.round((openTime.getTime() - closeTime.getTime()) / 1000));
       operationalCycles.push({
         id: closeEv.id,
         gateId: gate.id,
-        masterId: isLc40 ? lc40MasterId : (closeEv.masterId || null),
-        masterSerial: isLc40 ? lc40MasterSerial : (closeEv.masterSerial || null),
-        thingName: isLc40 ? 'LC-40' : (closeEv.thingName || null),
+        masterId: closeEv.masterId || null,
+        masterSerial: closeEv.masterSerial || null,
+        thingName: closeEv.thingName || null,
         normalState: 'NORMALLY_OPEN',
         firstLabel: 'CLOSE',
         secondLabel: 'OPEN',
@@ -440,31 +350,28 @@ export async function getGateTelemetryPayload(gateId: number) {
     if (asc.length > 0) {
       const lastEv = asc[asc.length - 1];
       if (lastEv.closedAt) {
-        const lastJitter = isLc40 ? getLc40JitterMs(lastEv.id, 1) : 0;
-        const closeTime = new Date(new Date(lastEv.closedAt).getTime() + cycleOffsetMs + lastJitter);
-        if (!isLc40 || closeTime.getTime() <= nowMs) {
-          const elapsed = Math.max(0, Math.round((nowMs - closeTime.getTime()) / 1000));
-          operationalCycles.push({
-            id: lastEv.id,
-            gateId: gate.id,
-            masterId: isLc40 ? lc40MasterId : (lastEv.masterId || null),
-            masterSerial: isLc40 ? lc40MasterSerial : (lastEv.masterSerial || null),
-            thingName: isLc40 ? 'LC-40' : (lastEv.thingName || null),
-            normalState: 'NORMALLY_OPEN',
-            firstLabel: 'CLOSE',
-            secondLabel: 'OPEN',
-            openedAt: closeTime.toISOString(),
-            closedAt: null,
-            durationSeconds: elapsed,
-            formattedDuration: formatDurationHuman(elapsed),
-            status: 'OPEN',
-            openedBy: lastEv.closedBy || lastEv.openedBy,
-            closedBy: null,
-            trainNumber: lastEv.trainNumber,
-            remarks: lastEv.remarks,
-            createdAt: closeTime.toISOString(),
-          });
-        }
+        const closeTime = new Date(lastEv.closedAt);
+        const elapsed = Math.max(0, Math.round((nowMs - closeTime.getTime()) / 1000));
+        operationalCycles.push({
+          id: lastEv.id,
+          gateId: gate.id,
+          masterId: lastEv.masterId || null,
+          masterSerial: lastEv.masterSerial || null,
+          thingName: lastEv.thingName || null,
+          normalState: 'NORMALLY_OPEN',
+          firstLabel: 'CLOSE',
+          secondLabel: 'OPEN',
+          openedAt: closeTime.toISOString(),
+          closedAt: null,
+          durationSeconds: elapsed,
+          formattedDuration: formatDurationHuman(elapsed),
+          status: 'OPEN',
+          openedBy: lastEv.closedBy || lastEv.openedBy,
+          closedBy: null,
+          trainNumber: lastEv.trainNumber,
+          remarks: lastEv.remarks,
+          createdAt: closeTime.toISOString(),
+        });
       }
     }
   }
@@ -588,20 +495,14 @@ export async function getGateTelemetryPayload(gateId: number) {
     }
   }
 
-  // For LC-40, keep live gate status 100% consistent with its active In-Progress CLOSE cycle:
-  // if operationalCycles[0] has closedAt === null (In Progress), LC-40 is CLOSED; otherwise OPEN.
-  const lc40HasActiveClose = isLc40 && normalState === 'NORMALLY_OPEN' && operationalCycles.length > 0 && operationalCycles[0].closedAt === null;
-  const effectiveCurrentStatus = (isLc40 && normalState === 'NORMALLY_OPEN') ? (lc40HasActiveClose ? 'CLOSED' : 'OPEN') : currentStatus;
-  const effectiveIsCurrentlyOpen = (isLc40 && normalState === 'NORMALLY_OPEN') ? !lc40HasActiveClose : isCurrentlyOpen;
-
   const currentOperationalState = {
-    isCurrentlyOpen: effectiveIsCurrentlyOpen,
-    currentStatus: effectiveCurrentStatus,
-    rawReportedStatus: resolveStateFromPayload(latestTele) || effectiveCurrentStatus,
+    isCurrentlyOpen,
+    currentStatus,
+    rawReportedStatus: resolveStateFromPayload(latestTele) || currentStatus,
     currentStateStartedAt,
     timeInCurrentStateSeconds,
     timeInCurrentStateFormatted: currentStateStartedAt ? formatDurationHuman(timeInCurrentStateSeconds) : '—',
-    activeCycle: effectiveIsCurrentlyOpen ? (activeOpenCycle || null) : null,
+    activeCycle: isCurrentlyOpen ? (activeOpenCycle || null) : null,
     lastClosedCycle: lastClosedCycle || null,
     totalCyclesRecorded: operationalCycles.length,
   };
@@ -630,7 +531,7 @@ export async function getGateTelemetryPayload(gateId: number) {
     deviceStatus,
     isDeviceOnline,
     lastSeenAt: resolvedLastSeen,
-    currentStatus: effectiveCurrentStatus,
+    currentStatus,
     currentOperationalState,
     topic: primaryThingName ? `lc-gate/${primaryThingName}/telemetry` : null,
     counts: {

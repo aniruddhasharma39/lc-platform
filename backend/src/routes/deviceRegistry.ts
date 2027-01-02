@@ -215,7 +215,7 @@ async function computeLcDeviceFleetSummary(nowMs: number = Date.now(), gateWhere
   let masters = 0;
 
   for (const dev of allLcThings) {
-    if ((dev.thingName || '').trim().toUpperCase() === 'LC-40' || computeThingConnectivity(dev, nowMs).isOnline) online++;
+    if (computeThingConnectivity(dev, nowMs).isOnline) online++;
     const lifecycle = String(dev.status || 'ACTIVE').toUpperCase();
     if (lifecycle === 'ACTIVE') active++;
     else if (lifecycle === 'INACTIVE') inactive++;
@@ -277,13 +277,6 @@ export function resolveAuthoritativeDeviceConnectivity(
     },
     nowMs
   );
-  if ((device.thingName || '').trim().toUpperCase() === 'LC-40') {
-    return {
-      ...conn,
-      isOnline: true,
-      connectivityStatus: 'ONLINE' as const,
-    };
-  }
   return conn;
 }
 
